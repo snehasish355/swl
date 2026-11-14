@@ -1,0 +1,5 @@
+.git
+.env
+schedule.sqlite3*
+__pycache__
+*.pyc

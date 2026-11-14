@@ -24,8 +24,9 @@ from pathlib import Path
 import schedule_db
 import india_radio
 
-HOST = "127.0.0.1"
-PORT = 9080
+HOST = os.environ.get("SWL_HOST", "127.0.0.1")
+PORT = int(os.environ.get("SWL_PORT", "9080"))
+OPEN_BROWSER = not os.environ.get("SWL_NO_BROWSER")
 ROOT = Path(__file__).resolve().parent
 BASE = "https://www.short-wave.info/index.php"
 USER_AGENT = (
@@ -103,6 +104,49 @@ def fetch_weather(lat: float, lon: float) -> dict:
     with weather_lock:
         weather_cache[cache_key] = (now, result)
     return result
+
+
+SWPC_BASE = "https://services.swpc.noaa.gov/"
+SPACE_CACHE_SECONDS = 1800
+space_cache: dict = {"t": 0.0, "data": None}
+
+
+def fetch_space_weather() -> dict:
+    """Latest 10.7 cm solar flux and planetary K-index from NOAA SWPC (public JSON, cached 30 min)."""
+    now = time.time()
+    with weather_lock:
+        if space_cache["data"] and now - space_cache["t"] < SPACE_CACHE_SECONDS:
+            return space_cache["data"]
+
+    def get(path: str) -> list:
+        req = urllib.request.Request(SWPC_BASE + path, headers={"User-Agent": "SWL-Band-Finder/1.0"})
+        with urllib.request.urlopen(req, timeout=15) as response:
+            payload = json.loads(response.read(2_000_000).decode("utf-8"))
+        if not isinstance(payload, list) or not payload:
+            raise ValueError("unexpected format")
+        return payload
+
+    try:
+        kp_rows = get("products/noaa-planetary-k-index.json")
+        flux_rows = get("products/10cm-flux-30-day.json")
+        kp, flux = kp_rows[-1], flux_rows[-1]
+        recent = [float(r["flux"]) for r in flux_rows[-30:] if r.get("flux") is not None]
+        data = {
+            "kp": float(kp["Kp"]), "kp_time_utc": kp["time_tag"],
+            "sfi": float(flux["flux"]), "sfi_time_utc": flux["time_tag"],
+            "sfi_30day_mean": round(sum(recent) / len(recent), 1) if recent else None,
+            "source": "NOAA Space Weather Prediction Center (services.swpc.noaa.gov)",
+            "fetched_at": now,
+        }
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        with weather_lock:
+            stale = space_cache["data"]
+        if stale:
+            return {**stale, "stale": True}
+        raise RuntimeError("Could not retrieve space weather from NOAA SWPC") from None
+    with weather_lock:
+        space_cache.update(t=now, data=data)
+    return data
 
 
 load_local_env()
@@ -319,6 +363,12 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
+        if parsed.path == "/api/spaceweather":
+            try:
+                self.send_json(200, fetch_space_weather())
+            except RuntimeError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
         if parsed.path == "/api/status":
             state = schedule_db.status()
             state["refresh_running"] = refresh_running
@@ -350,7 +400,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
+    def same_origin(self) -> bool:
+        """Reject cross-site and DNS-rebinding requests to state-changing endpoints."""
+        host_header = self.headers.get("Host") or ""
+        hostname = urllib.parse.urlsplit("//" + host_header).hostname or ""
+        if HOST == "127.0.0.1" and hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True  # non-browser client (curl); browsers always send Origin on POST
+        return urllib.parse.urlsplit(origin).netloc == host_header
+
     def do_POST(self) -> None:  # noqa: N802
+        if not self.same_origin():
+            self.send_json(403, {"error": "Cross-origin request refused."})
+            return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/update":
             started = start_refresh()
@@ -406,7 +470,8 @@ def main() -> None:
     print("Keep this window open while using the app. Press Ctrl+C to stop.")
     if not schedule_db.full_sources_are_fresh() or india_radio.needs_refresh():
         start_refresh()
-    threading.Timer(1.0, lambda: webbrowser.open(f"http://{HOST}:{PORT}/")).start()
+    if OPEN_BROWSER:
+        threading.Timer(1.0, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}/")).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import os
 import re
 import sqlite3
 import urllib.parse
@@ -14,7 +15,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = ROOT / "schedule.sqlite3"
+DB_PATH = Path(os.environ.get("SWL_DB_PATH") or ROOT / "schedule.sqlite3")
 UA = "SWL-Band-Finder/1.0 (personal local schedule cache)"
 SHORTWAVE_AM_API = "https://shortwave.am/api/results"
 SHORTWAVE_LIVE = "https://shortwave.live/freq"
