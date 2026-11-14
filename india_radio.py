@@ -23,11 +23,14 @@ DB_PATH = schedule_db.DB_PATH
 FM_PAGE = "https://en.wikipedia.org/wiki/FM_broadcasting_in_India"
 AIR_PAGE = "https://en.wikipedia.org/wiki/All_India_Radio"
 BANGLADESH_PAGE = "https://en.wikipedia.org/wiki/Bangladesh_Betar"
-AIR_TRANSMITTERS_PAGE = "https://prasarbharati.gov.in/wp-content/uploads/2024/04/19-LIST-OF-EXISTING-STATIONS-AND-TRANSMITTERS-310723.pdf"
+AIR_TRANSMITTERS_PAGE = "https://prasarbharati.gov.in/wp-content/uploads/2025/03/19-LIST-OF-EXISTING-STATIONS-AND-TRANSMITTERS-310524.pdf"  # dated 31 May 2024
+AIR_MW_TABLE_PAGE = "https://www.qsl.net/vu2jos/mw/freq.htm"  # VU2JOS Akashvani MW table; corroboration only
 AIR_VIVIDH_BHARATI_PAGE = "https://prasarbharati.gov.in/en/vividh-bharati/"
 REST_HTML = "https://en.wikipedia.org/api/rest_v1/page/html/"
 API = "https://en.wikipedia.org/w/api.php"
 UA = "SWL-Band-Finder/1.0 (personal local radio catalogue)"
+# City-centre coordinates (approximate) for places the Wikipedia coordinate lookup does not resolve.
+FALLBACK_CITY_COORDS = {"chinsurah": (22.90, 88.40)}  # Hugli-Chinsurah, about 37 km north of Kolkata
 INDIAN_CITY_STATES = {
     "kolkata": "West Bengal", "asansol": "West Bengal", "siliguri": "West Bengal",
     "santiniketan": "West Bengal", "bolpur": "West Bengal", "suri": "West Bengal",
@@ -178,15 +181,36 @@ def _record(mode: str, station: str, city: str, state: str, freq_khz: float,
             "page_url": page_url, "details": details, "data_quality": "Wikipedia seed · verify on air"}
 
 
+def _official_west_bengal_mw() -> list[dict]:
+    """West Bengal's four MW transmitters per Prasar Bharati (31 May 2024: "MW-4").
+
+    The VU2JOS Akashvani MW table lists the same four and marks Chinsurah 1134 kHz "Off Air. 594 kHz is used".
+    """
+    note = " · Prasar Bharati existing-stations list (31 May 2024); matches the VU2JOS Akashvani MW table."
+    entries = [
+        ("Akashvani External Service · Chinsurah", "Chinsurah", 594.0, "1000 kW MW DRM (Chinsurah)"),
+        ("Akashvani Kolkata A · Gitanjali", "Kolkata", 657.0, "200 kW MW DRM 'A'"),
+        ("Akashvani Siliguri", "Siliguri", 711.0, "200 kW MW DRM"),
+        ("Akashvani Kolkata B · Sanchayita", "Kolkata", 1008.0, "100 kW MW DRM 'B'"),
+    ]
+    rows = []
+    for station, city, frequency, power in entries:
+        row = _record("MW", station, city, "West Bengal", frequency, AIR_TRANSMITTERS_PAGE,
+                      AIR_TRANSMITTERS_PAGE, power + note)
+        row["data_quality"] = "Prasar Bharati listing · official source"
+        rows.append(row)
+    return rows
+
+
 def _official_kolkata_fm() -> list[dict]:
     """Prasar Bharati-listed Kolkata AIR FM services and frequencies."""
     entries = [
         ("Akashvani Kolkata · FM Gold", 100100.0, AIR_TRANSMITTERS_PAGE,
-         "Kolkata transmitter · 20 kW FM Gold · Prasar Bharati existing-stations list (dated 31 July 2023)."),
+         "Kolkata transmitter · 20 kW FM Gold · Prasar Bharati existing-stations list (dated 31 May 2024)."),
         ("Akashvani Kolkata · Vividh Bharati", 101800.0, AIR_VIVIDH_BHARATI_PAGE,
          "Kolkata · 20 kW FM · Prasar Bharati Vividh Bharati centres listing."),
         ("Akashvani Kolkata · FM Rainbow", 107000.0, AIR_TRANSMITTERS_PAGE,
-         "Kolkata transmitter · 20 kW FM Rainbow · Prasar Bharati existing-stations list (dated 31 July 2023)."),
+         "Kolkata transmitter · 20 kW FM Rainbow · Prasar Bharati existing-stations list (dated 31 May 2024)."),
     ]
     rows = []
     for station, frequency, source, details in entries:
@@ -393,6 +417,20 @@ def _city_coordinates(cities: list[str]) -> dict[str, tuple[float, float]]:
     return out
 
 
+def apply_official_overrides(records: list[dict]) -> list[dict]:
+    """Replace Wikipedia-derived rows with Prasar Bharati-listed ones where an official source exists."""
+    official_kolkata_freqs = {100100.0, 101800.0, 107000.0}
+    records = [row for row in records if not (
+        row["mode"] == "FM" and row["city"].casefold() == "kolkata" and
+        row["frequency_khz"] in {100100.0, 100200.0, 100300.0, *official_kolkata_freqs} and
+        row["data_quality"].startswith("Wikipedia seed") and
+        re.search(r"AIR|Akashvani|Akashwani", row["station"], re.I))]
+    # West Bengal has exactly four MW transmitters; Wikipedia still lists retired ones (1134, 1142, 1323, 1440 kHz).
+    records = [row for row in records if not (
+        row["mode"] == "MW" and row["state"] == "West Bengal" and row["data_quality"].startswith("Wikipedia seed"))]
+    return records + _official_kolkata_fm() + _official_west_bengal_mw()
+
+
 def refresh() -> dict:
     fm_parser, fm_url = _article("FM broadcasting in India")
     air_parser, air_url = _article("All India Radio")
@@ -417,20 +455,14 @@ def refresh() -> dict:
             remaining_fm_rows.append(row)
     fm_rows = remaining_fm_rows
     records = fm_rows + air_rows + bd_rows
-    official_kolkata_freqs = {100100.0, 101800.0, 107000.0}
-    records = [row for row in records if not (
-        row["mode"] == "FM" and row["city"].casefold() == "kolkata" and
-        row["frequency_khz"] in {100100.0, 100200.0, 100300.0, *official_kolkata_freqs} and
-        row["data_quality"].startswith("Wikipedia seed") and
-        re.search(r"\bAIR\b|Akashvani|Akashwani", row["station"], re.I))]
-    records.extend(_official_kolkata_fm())
+    records = apply_official_overrides(records)
     # Keep the old cache intact if upstream structure changes or parsing fails.
     if len(records) < 10:
         raise RuntimeError(f"Wikipedia pages yielded only {len(records)} usable radio records; keeping prior catalogue")
     cities = sorted({r["city"] for r in records})
     coords = _city_coordinates(cities)
     for record in records:
-        found = coords.get(record["city"].casefold())
+        found = coords.get(record["city"].casefold()) or FALLBACK_CITY_COORDS.get(record["city"].casefold())
         if found:
             record["lat"], record["lon"] = found
         else:
@@ -478,7 +510,7 @@ def search(mode: str, query: str = "") -> list[dict]:
     results = []
     for row in rows:
         result = dict(row)
-        result["source_label"] = ("Prasar Bharati transmitter list" if row["page_url"] == AIR_TRANSMITTERS_PAGE else
+        result["source_label"] = ("Prasar Bharati transmitter list" if "LIST-OF-EXISTING-STATIONS" in row["page_url"] else
                                   "Prasar Bharati Vividh Bharati listing" if row["page_url"] == AIR_VIVIDH_BHARATI_PAGE else
                                   "All India Radio article" if row["page_url"] == AIR_PAGE else
                                   "FM broadcasting in India" if "fm_broadcasting_in_india" in row["page_url"].casefold() else

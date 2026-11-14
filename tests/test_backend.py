@@ -151,6 +151,43 @@ class RadioDisplay(unittest.TestCase):
         self.assertNotEqual(mw[1700.0]["frequency_check"], "")  # above the MW band
 
 
+class OfficialOverrides(unittest.TestCase):
+    """Prasar Bharati-listed rows replace stale Wikipedia-derived ones."""
+
+    @staticmethod
+    def wiki_row(mode, station, city, freq, state="West Bengal"):
+        return {"mode": mode, "station": station, "city": city, "state": state, "frequency_khz": freq,
+                "data_quality": "Wikipedia seed · verify on air", "page_url": "x", "station_url": "x", "details": ""}
+
+    def test_west_bengal_mw_is_exactly_the_four_official_transmitters(self):
+        stale = [self.wiki_row("MW", "Akashvani Chinsurah", "Chinsurah", 1134.0),
+                 self.wiki_row("MW", "Akashvani External Services", "Kolkata", 1142.0),
+                 self.wiki_row("MW", "Akashvani Kolkata C", "Kolkata", 1323.0),
+                 self.wiki_row("MW", "Akashvani Kurseong", "Kurseong", 1440.0),
+                 self.wiki_row("MW", "Akashvani Gitanjali", "Kolkata", 657.0)]
+        out = india_radio.apply_official_overrides(stale)
+        got = sorted((r["city"], r["frequency_khz"]) for r in out if r["mode"] == "MW" and r["state"] == "West Bengal")
+        self.assertEqual(got, [("Chinsurah", 594.0), ("Kolkata", 657.0), ("Kolkata", 1008.0), ("Siliguri", 711.0)])
+        self.assertTrue(all(r["data_quality"].startswith("Prasar Bharati") for r in out if r["mode"] == "MW"))
+
+    def test_other_states_and_modes_are_untouched(self):
+        rows = [self.wiki_row("MW", "Akashvani Patna", "Patna", 900.0, state="Bihar"),
+                self.wiki_row("FM", "Some FM", "Kolkata", 93500.0)]
+        out = india_radio.apply_official_overrides(rows)
+        self.assertIn(("Patna", 900.0), [(r["city"], r["frequency_khz"]) for r in out])
+        self.assertIn(("Kolkata", 93500.0), [(r["city"], r["frequency_khz"]) for r in out if r["mode"] == "FM"])
+
+    def test_kolkata_fm_official_rows_present_and_cite_2024_list(self):
+        fm = [r for r in india_radio.apply_official_overrides([]) if r["mode"] == "FM"]
+        self.assertEqual(sorted(r["frequency_khz"] for r in fm), [100100.0, 101800.0, 107000.0])
+        self.assertTrue(any("310524" in r["page_url"] for r in fm))
+
+    def test_chinsurah_has_fallback_coordinates_near_kolkata(self):
+        lat, lon = india_radio.FALLBACK_CITY_COORDS["chinsurah"]
+        km = ((lat - 22.57) ** 2 + ((lon - 88.36) * 0.92) ** 2) ** 0.5 * 111
+        self.assertTrue(20 < km < 50)  # inside the 50 km "my city" scope, not at Kolkata's centre
+
+
 class Parser(unittest.TestCase):
     HTML = ('<table id="output"><tr id="row1" class="onair" onmouseover="cross(22.5, 88.3, \'x\')">'
             '<td>9590</td><td><a href="?station=BBC">BBC</a></td><td>1500</td><td>1600</td><td>1234567</td>'
