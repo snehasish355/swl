@@ -39,6 +39,46 @@ The FM article itself marks its station section as needing an update, so that ca
 
 The references supplied for this design: [All India Radio](https://en.wikipedia.org/wiki/All_India_Radio) and [FM broadcasting in India](https://en.wikipedia.org/wiki/FM_broadcasting_in_India). For international SW, Broadcast.be describes broadcast engineering and propagation consultancy services, not a public station-frequency schedule feed.
 
+## Best stations on air, favourites and log
+
+- **Best stations on air** ranks the transmissions with known coordinates that are on air at the selected UTC time. Each station is scored with its own distance, frequency, power (100 kW assumed when unlisted) and beam bearing: on-axis curtain arrays get about 16 dBi, non-directional about 3 dBi, rolling off outside the assumed beam width. The result is an estimate of signal-to-noise and band opening, not a reception guarantee. The list re-ranks when the listening conditions change.
+- **Favourites and reception log** store stations and your SIO/SINPO reports in this browser only (localStorage). The log exports to CSV; cells that start with `=`, `+`, `-` or `@` are neutralised so spreadsheets do not run them.
+- Listening conditions (location, antenna, noise, path, time zone, beam width) are remembered between sessions. Date, time, SFI and K-index are not.
+- SFI and K-index are filled from NOAA SWPC (`/api/spaceweather`, cached 30 minutes). They are global values, the same everywhere; your location changes how they are applied. Untick **Live from NOAA SWPC** to enter them by hand.
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `server.py` | Local HTTP helper: static files, JSON API, refresh jobs, Host/Origin checks on POST |
+| `schedule_db.py` | SQLite schedule cache, source fetchers, on-air logic |
+| `india_radio.py` | MW/FM catalogue import |
+| `index.html`, `static/app.css` | Page and styles |
+| `static/js/model.js` | Pure propagation, noise and antenna model (no DOM) |
+| `static/js/stationmodel.js` | Pure per-station estimate and time-left helper |
+| `static/js/data.js`, `geo.js`, `util.js`, `storage.js` | Band/antenna tables, great-circle maths, helpers, localStorage |
+| `static/js/onair.js`, `logbook.js` | On-air dashboard, favourites and log |
+| `static/js/main.js` | Remaining page logic (weather, map, schedule search, MW/FM) |
+| `tests/` | Backend (`unittest`) and model (`node:test`) tests |
+
+## Tests
+
+```
+python -m unittest discover -s tests -v
+node --test tests/model.test.mjs
+```
+
+The model tests include a check that every left-panel input changes the result, and that antenna loss helps only as far as receiver noise matters.
+
+## Docker
+
+```
+docker build -t swl .
+docker run -p 127.0.0.1:9080:9080 -e OPENWEATHER_API_KEY=your_key -v swl-data:/data swl
+```
+
+The container listens on all interfaces internally; publish it to localhost only, as above. `SWL_HOST`, `SWL_PORT`, `SWL_NO_BROWSER` and `SWL_DB_PATH` configure the server.
+
 ## Privacy and network behavior
 
 The server binds only to `127.0.0.1` (this computer). The SQLite database stores public schedule rows locally and is ignored by Git. It has no login or app telemetry. The browser loads Leaflet from unpkg and OpenStreetMap tiles for map display.
