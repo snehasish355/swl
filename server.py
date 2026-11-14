@@ -8,6 +8,7 @@ only; query parameters are allow-listed and cannot select arbitrary URLs.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -104,6 +105,19 @@ def fetch_weather(lat: float, lon: float) -> dict:
     with weather_lock:
         weather_cache[cache_key] = (now, result)
     return result
+
+
+STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
+_modes_cache: dict = {"mtime": None, "data": None}
+
+
+def load_modes() -> dict:
+    """Read dx_modes.json, re-parsing only when the file changes."""
+    path = ROOT / "dx_modes.json"
+    mtime = path.stat().st_mtime
+    if _modes_cache["mtime"] != mtime:
+        _modes_cache.update(data=json.loads(path.read_text(encoding="utf-8")), mtime=mtime)
+    return _modes_cache["data"]
 
 
 SWPC_BASE = "https://services.swpc.noaa.gov/"
@@ -319,6 +333,24 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if parsed.path.startswith("/static/"):
+            name = parsed.path[len("/static/"):]
+            content_type = STATIC_TYPES.get(Path(name).suffix)
+            if not content_type or not re.fullmatch(r"(?:js/)?[A-Za-z0-9_-][A-Za-z0-9_.-]*", name) or ".." in name:
+                self.send_error(404)
+                return
+            try:
+                body = (ROOT / "static" / name).read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if parsed.path == "/api/schedule":
             params = {k: values[0] for k, values in urllib.parse.parse_qs(parsed.query).items() if values}
             try:
@@ -363,6 +395,24 @@ class Handler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
+        if parsed.path == "/api/onair":
+            params = urllib.parse.parse_qs(parsed.query)
+            try:
+                raw_at = (params.get("at", [""])[0] or "").strip()
+                at = None
+                if raw_at:
+                    at = dt.datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
+                    if at.tzinfo is None:
+                        at = at.replace(tzinfo=dt.timezone.utc)
+                    at = at.astimezone(dt.timezone.utc)
+                    if abs((at - schedule_db.utc_now()).total_seconds()) > 8 * 86400:
+                        raise ValueError("Time must be within 8 days of now.")
+                stations = schedule_db.query_on_air(at)
+                self.send_json(200, {"count": len(stations), "stations": stations,
+                                     "at": (at or schedule_db.utc_now()).isoformat(timespec="minutes")})
+            except ValueError as exc:
+                self.send_json(400, {"error": str(exc) or "Invalid time."})
+            return
         if parsed.path == "/api/spaceweather":
             try:
                 self.send_json(200, fetch_space_weather())
@@ -377,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/config":
             try:
-                self.send_json(200, json.loads((ROOT / "dx_modes.json").read_text(encoding="utf-8")))
+                self.send_json(200, load_modes())
             except (OSError, json.JSONDecodeError):
                 self.send_json(500, {"error": "dx_modes.json is missing or invalid"})
             return
@@ -386,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = (params.get("mode", [""])[0] or "FM").upper()
             query = params.get("q", [""])[0]
             try:
-                mode_config = json.loads((ROOT / "dx_modes.json").read_text(encoding="utf-8"))
+                mode_config = load_modes()
                 if not mode_config.get("modes", {}).get(mode.lower(), {}).get("enabled", False):
                     self.send_json(403, {"error": f"{mode} mode is disabled in dx_modes.json"})
                     return

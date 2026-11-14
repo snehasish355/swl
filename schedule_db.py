@@ -40,8 +40,18 @@ def utc_stamp() -> str:
     return utc_now().replace(microsecond=0).isoformat()
 
 
+class _Connection(sqlite3.Connection):
+    """`with connect() as db:` commits/rolls back like sqlite3, then also closes the handle."""
+
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def connect() -> sqlite3.Connection:
-    db = sqlite3.connect(DB_PATH, timeout=30)
+    db = sqlite3.connect(DB_PATH, timeout=30, factory=_Connection)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     return db
@@ -144,17 +154,25 @@ def hhmm(value):
     return str(value or "")[:5]
 
 
-def schedule_on_air(start: str, end: str, days: str = "") -> bool:
-    """Estimate whether the published time/day window includes the current UTC minute."""
-    now = utc_now()
+def schedule_on_air(start: str, end: str, days: str = "", now: dt.datetime | None = None) -> bool:
+    """Estimate whether the published time/day window includes the given UTC minute (default: now)."""
+    now = now or utc_now()
     try:
         a = int(re.sub(r"\D", "", start)[-4:])
         b = int(re.sub(r"\D", "", end)[-4:])
         minute = now.hour * 100 + now.minute
-        active = (a <= minute < b) if a <= b else (minute >= a or minute < b)
+        if a == b:  # identical start/end (e.g. 00:00-00:00) is a 24-hour carrier
+            active = True
+        else:
+            active = (a <= minute < b) if a <= b else (minute >= a or minute < b)
         if not active:
             return False
-        d = (days or "").lower()
+        day = now.weekday()
+        if a > b and minute < b:
+            day = (day - 1) % 7  # after midnight the window belongs to the previous day
+        d = (days or "").strip().lower()
+        if re.fullmatch(r"[1-7]+", d):  # DX-style digits: 1 = Monday ... 7 = Sunday
+            return str(day + 1) in d
         if not d or any(x in d for x in ("everyday", "daily", "all days")):
             return True
         day_map = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
@@ -162,9 +180,6 @@ def schedule_on_air(start: str, end: str, days: str = "") -> bool:
         selected = {idx for name, idx in day_map.items() if name[:3] in d or name in d}
         if not selected:
             return True
-        day = now.weekday()
-        if a > b and minute < b:
-            day = (day - 1) % 7
         return day in selected
     except (TypeError, ValueError):
         return False
@@ -529,6 +544,21 @@ def combine_records(rows: list[dict]) -> list[dict]:
             group["station_name_source_url"] = alias["evidence_url"]
             group["station_name_verified"] = True
     return groups
+
+
+def query_on_air(at: dt.datetime | None = None, min_khz: float = 2300, max_khz: float = 26200) -> list[dict]:
+    """Merged schedule rows with transmitter coordinates that are on air at `at` (UTC, default now)."""
+    init_db()
+    at = at or utc_now()
+    with connect() as db:
+        rows = [dict(r) for r in db.execute(
+            "SELECT * FROM schedules WHERE lat IS NOT NULL AND lon IS NOT NULL AND frequency_khz BETWEEN ? AND ?",
+            (min_khz, max_khz))]
+    live = [r for r in rows if schedule_on_air(r["start_utc"], r["end_utc"], r["days"], at)]
+    for r in live:
+        r["on_air"] = True
+        r.pop("raw_json", None)
+    return combine_records(live)
 
 
 def status() -> dict:

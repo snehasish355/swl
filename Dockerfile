@@ -4,6 +4,7 @@ WORKDIR /app
 
 # The app uses only the Python standard library; nothing to pip install.
 COPY *.py *.html *.json ./
+COPY static ./static
 
 # Inside a container the server must listen on all interfaces.
 # Publish it to localhost only:  docker run -p 127.0.0.1:9080:9080 -v swl-data:/data ...
