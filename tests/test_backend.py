@@ -143,6 +143,18 @@ class HttpServer(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/shutdown", {"Origin": "http://evil.example"})[0], 403)
         self.assertEqual(self.call("POST", "/api/shutdown", {"Host": "evil.example"})[0], 403)
 
+    def test_host_check_applies_when_bound_to_all_interfaces(self):
+        # Container mode (SWL_HOST=0.0.0.0) must still reject a rebinding page whose Origin equals its Host.
+        original = server.HOST
+        server.HOST = "0.0.0.0"
+        try:
+            evil = {"Host": "evil.example:9080", "Origin": "http://evil.example:9080"}
+            self.assertEqual(self.call("POST", "/api/shutdown", evil)[0], 403)
+            # A same-origin POST passes the check and reaches routing (unknown path -> 404, no side effects).
+            self.assertEqual(self.call("POST", "/api/no-such-endpoint", {"Origin": f"http://127.0.0.1:{self.port}"})[0], 404)
+        finally:
+            server.HOST = original
+
     def test_static_allow_list(self):
         self.assertEqual(self.call("GET", "/static/app.css")[0], 200)
         self.assertEqual(self.call("GET", "/static/js/main.js")[0], 200)

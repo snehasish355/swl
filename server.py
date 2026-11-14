@@ -28,6 +28,10 @@ import india_radio
 HOST = os.environ.get("SWL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SWL_PORT", "9080"))
 OPEN_BROWSER = not os.environ.get("SWL_NO_BROWSER")
+# Host names the page may be reached by. Enforced even when bound to 0.0.0.0 (Docker) so a DNS-rebinding
+# page cannot reach the API; add names with SWL_ALLOWED_HOSTS=comma,separated.
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"} | {
+    h.strip().lower() for h in os.environ.get("SWL_ALLOWED_HOSTS", "").split(",") if h.strip()}
 ROOT = Path(__file__).resolve().parent
 BASE = "https://www.short-wave.info/index.php"
 USER_AGENT = (
@@ -454,7 +458,7 @@ class Handler(BaseHTTPRequestHandler):
         """Reject cross-site and DNS-rebinding requests to state-changing endpoints."""
         host_header = self.headers.get("Host") or ""
         hostname = urllib.parse.urlsplit("//" + host_header).hostname or ""
-        if HOST == "127.0.0.1" and hostname not in {"127.0.0.1", "localhost", "::1"}:
+        if hostname not in ALLOWED_HOSTS:
             return False
         origin = self.headers.get("Origin")
         if origin is None:
