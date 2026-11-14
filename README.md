@@ -43,6 +43,7 @@ The references supplied for this design: [All India Radio](https://en.wikipedia.
 
 - **Best stations on air** ranks the transmissions with known coordinates that are on air at the selected UTC time. Each station is scored with its own distance, frequency, power (100 kW assumed when unlisted) and beam bearing: on-axis curtain arrays get about 16 dBi, non-directional about 3 dBi, rolling off outside the assumed beam width. The result is an estimate of signal-to-noise and band opening, not a reception guarantee. The list re-ranks when the listening conditions change.
 - **Favourites and reception log** store stations and your SIO/SINPO reports in this browser only (localStorage). The log exports to CSV; cells that start with `=`, `+`, `-` or `@` are neutralised so spreadsheets do not run them.
+- Every titled card is collapsible (click its heading); open/closed state is remembered per card in this browser. The listening-conditions panel and the propagation snapshot stay fixed.
 - Listening conditions (location, antenna, noise, path, time zone, beam width) are remembered between sessions. Date, time, SFI and K-index are not.
 - SFI and K-index are filled from NOAA SWPC (`/api/spaceweather`, cached 30 minutes). They are global values, the same everywhere; your location changes how they are applied. Untick **Live from NOAA SWPC** to enter them by hand.
 
