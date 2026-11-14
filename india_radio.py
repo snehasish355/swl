@@ -483,8 +483,18 @@ def search(mode: str, query: str = "") -> list[dict]:
                                   "All India Radio article" if row["page_url"] == AIR_PAGE else
                                   "FM broadcasting in India" if "fm_broadcasting_in_india" in row["page_url"].casefold() else
                                   "Bangladesh Betar article")
-        result["frequency_display"] = (f"{row['frequency_khz']/1000:g} MHz" if mode == "FM"
-                                       else f"{row['frequency_khz']:g} kHz")
+        khz = row["frequency_khz"]
+        if mode == "FM":
+            tenths = round(khz / 100)
+            # Dial-style display: 100.0 MHz, not "100 MHz". Two decimals only for 50 kHz steps.
+            result["frequency_display"] = (f"{khz / 1000:.1f} MHz" if abs(khz - tenths * 100) < 0.5 else f"{khz / 1000:.2f} MHz")
+            on_grid = abs(khz / 50 - round(khz / 50)) < 0.01 and 87500 <= khz <= 108000
+            note = "" if on_grid else "Outside the 87.5-108 MHz FM band or not on a 50 kHz step; verify the source."
+        else:
+            result["frequency_display"] = f"{khz:g} kHz"
+            on_grid = abs((khz - 531) / 9 - round((khz - 531) / 9)) < 0.01 and 531 <= khz <= 1602
+            note = "" if on_grid else "Not on the 9 kHz MW channel grid (531, 540, ... 1602 kHz); likely a source typo, verify."
+        result["frequency_check"] = note
         results.append(result)
     return results
 

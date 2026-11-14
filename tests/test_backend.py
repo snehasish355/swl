@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import schedule_db  # noqa: E402
+import india_radio  # noqa: E402
 import server  # noqa: E402
 
 
@@ -101,6 +102,53 @@ class Database(unittest.TestCase):
     def test_single_search_required(self):
         with self.assertRaises(ValueError):
             schedule_db.query_schedule({"freq": "9590", "station": "x"})
+
+
+class RadioDisplay(unittest.TestCase):
+    """FM/MW frequency strings and channel-grid sanity flags."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.original = schedule_db.DB_PATH
+        schedule_db.DB_PATH = Path(cls.tmp.name) / "radio.sqlite3"
+        schedule_db.init_db()
+        rows = [("FM", 100000.0), ("FM", 100100.0), ("FM", 93500.0), ("FM", 104050.0), ("FM", 120000.0),
+                ("MW", 1134.0), ("MW", 1142.0), ("MW", 531.0), ("MW", 1700.0)]
+        with schedule_db.connect() as db:
+            db.execute("""CREATE TABLE india_radio (mode TEXT NOT NULL, record_key TEXT NOT NULL, station TEXT NOT NULL,
+                city TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'India', frequency_khz REAL NOT NULL,
+                station_url TEXT NOT NULL DEFAULT '', page_url TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '',
+                data_quality TEXT NOT NULL DEFAULT '', lat REAL, lon REAL, updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(mode, record_key))""")
+            db.executemany("INSERT INTO india_radio(mode,record_key,station,frequency_khz) VALUES(?,?,?,?)",
+                           [(m, f"{m}{f}", f"S{f:g}", f) for m, f in rows])
+
+    @classmethod
+    def tearDownClass(cls):
+        schedule_db.DB_PATH = cls.original
+        cls.tmp.cleanup()
+
+    def by_freq(self, mode):
+        return {r["frequency_khz"]: r for r in india_radio.search(mode, "")}
+
+    def test_fm_shows_a_dial_style_decimal(self):
+        fm = self.by_freq("FM")
+        self.assertEqual(fm[100000.0]["frequency_display"], "100.0 MHz")
+        self.assertEqual(fm[100100.0]["frequency_display"], "100.1 MHz")
+        self.assertEqual(fm[104050.0]["frequency_display"], "104.05 MHz")
+
+    def test_fm_flags_out_of_band(self):
+        fm = self.by_freq("FM")
+        self.assertEqual(fm[93500.0]["frequency_check"], "")
+        self.assertNotEqual(fm[120000.0]["frequency_check"], "")
+
+    def test_mw_grid_flags_off_channel_frequencies(self):
+        mw = self.by_freq("MW")
+        self.assertEqual(mw[1134.0]["frequency_check"], "")  # 531 + 67 * 9
+        self.assertEqual(mw[531.0]["frequency_check"], "")
+        self.assertIn("9 kHz", mw[1142.0]["frequency_check"])
+        self.assertNotEqual(mw[1700.0]["frequency_check"], "")  # above the MW band
 
 
 class Parser(unittest.TestCase):
