@@ -1,0 +1,64 @@
+import {$,esc,safeUrl,pad,formatUpdated} from './util.js';
+import {distanceKm} from './geo.js';
+let indiaRadioMode='FM',indiaRadioRows=[];
+export function setRadioAntennaOptions(){const fm=indiaRadioMode==='FM',select=$('radioAntenna'),options=fm?['Whip antenna','Dipole','Directional Yagi']:['Built-in ferrite rod','Passive tuned loop','Active loop','Long wire'];select.innerHTML=options.map(x=>`<option>${x}</option>`).join('');$('radioAntennaHelp').textContent=fm?'FM estimate uses the selected antenna’s simple length/role guide; a Yagi needs correct bearing and polarization. No received field strength is predicted.':'MW loops/ferrite rods can improve selectivity and reduce local noise when rotated for a null. No received field strength is predicted.'}
+export function radioAntennaNote(freqKhz){if(indiaRadioMode!=='FM')return `${$('radioAntenna').value}: MW reception depends strongly on local noise, tuning, orientation, and transmitter power; this tool cannot infer reception.`;const mhz=freqKhz/1000,lambda=299.792458/mhz,quarter=lambda*.25,half=lambda*.5;const antenna=$('radioAntenna').value;return antenna==='Dipole'?`At ${mhz.toFixed(2)} MHz, free-space λ/2 is about ${half.toFixed(2)} m total (before practical shortening).`:antenna==='Directional Yagi'?`At ${mhz.toFixed(2)} MHz, a rough λ/4 element is ${quarter.toFixed(2)} m; actual Yagi dimensions and bearing depend on its design.`:`At ${mhz.toFixed(2)} MHz, a rough λ/4 whip is ${quarter.toFixed(2)} m; practical loading and installation change this.`}
+export async function loadIndiaRadio(){const query=$('radioQuery').value.trim(),params=new URLSearchParams({mode:indiaRadioMode,q:query});$('radioStatus').textContent='Searching local Wikipedia-derived catalogue…';try{const response=await fetch(`/api/radio?${params}`),data=await response.json();if(!response.ok)throw new Error(data.error||'Could not load catalogue');indiaRadioRows=data.stations||[];renderIndiaRadio(data)}catch(error){$('radioStatus').textContent=`Radio catalogue unavailable: ${error.message}`;$('radioCards').innerHTML=''}}
+export function radioNorm(value){return String(value||'').toLowerCase().replace(/\([^)]*\)/g,' ').replace(/[^a-z0-9]+/g,' ').trim()}
+export function radioCanonical(value){const key=radioNorm(value).split(',')[0].trim(),aliases={calcutta:'kolkata',bombay:'mumbai',madras:'chennai',bangalore:'bengaluru',allahabad:'prayagraj','national capital region':'delhi',ncr:'delhi'};return aliases[key]||key}
+export function radioLocalCity(){const entered=radioCanonical($('loc').value),match=indiaRadioRows.find(row=>radioCanonical(row.city)===entered);if(match)return radioCanonical(match.city);const rxLat=Number($('lat').value),rxLon=Number($('lon').value),near=indiaRadioRows.map(row=>({...row,d:row.lat!=null&&row.lon!=null?distanceKm(rxLat,rxLon,Number(row.lat),Number(row.lon)):Infinity})).sort((a,b)=>a.d-b.d)[0];return near&&near.d<=50?radioCanonical(near.city):entered}
+export const radioStateMap={kolkata:'West Bengal',asansol:'West Bengal',siliguri:'West Bengal',patna:'Bihar',bhagalpur:'Bihar',darbhanga:'Bihar',muzaffarpur:'Bihar',ranchi:'Jharkhand',jamshedpur:'Jharkhand',bhubaneswar:'Odisha',cuttack:'Odisha',balasore:'Odisha',santiniketan:'West Bengal',suri:'West Bengal',jaipur:'Rajasthan',delhi:'Delhi',mumbai:'Maharashtra',bengaluru:'Karnataka',chennai:'Tamil Nadu',hyderabad:'Telangana',dhaka:'Bangladesh',rajshahi:'Bangladesh',khulna:'Bangladesh'};
+export function radioReceiverState(){const city=radioLocalCity();const direct=Object.entries(radioStateMap).find(([name])=>city===name||city.includes(name));if(direct)return direct[1];const row=indiaRadioRows.find(item=>radioCanonical(item.city)===city&&item.state&&item.state!=='India');return row?.state||''}
+export const radioNeighborStateMap={
+ 'Andhra Pradesh':['Telangana','Karnataka','Tamil Nadu','Odisha','Chhattisgarh'],
+ 'Arunachal Pradesh':['Assam','Nagaland'],
+ Assam:['Arunachal Pradesh','Nagaland','Manipur','Mizoram','Tripura','Meghalaya','West Bengal'],
+ Bihar:['Uttar Pradesh','Jharkhand','West Bengal'],
+ Chhattisgarh:['Madhya Pradesh','Maharashtra','Telangana','Andhra Pradesh','Odisha','Jharkhand','Uttar Pradesh'],
+ Goa:['Maharashtra','Karnataka'],
+ Gujarat:['Rajasthan','Madhya Pradesh','Maharashtra'],
+ Haryana:['Punjab','Himachal Pradesh','Rajasthan','Uttar Pradesh','Delhi','Chandigarh'],
+ 'Himachal Pradesh':['Punjab','Haryana','Uttarakhand','Jammu and Kashmir','Ladakh'],
+ 'Jammu and Kashmir':['Himachal Pradesh','Punjab','Ladakh'],
+ Jharkhand:['Bihar','Uttar Pradesh','Chhattisgarh','Odisha','West Bengal'],
+ Karnataka:['Goa','Maharashtra','Telangana','Andhra Pradesh','Tamil Nadu','Kerala'],
+ Kerala:['Karnataka','Tamil Nadu'],
+ 'Madhya Pradesh':['Rajasthan','Gujarat','Maharashtra','Chhattisgarh','Uttar Pradesh'],
+ Maharashtra:['Gujarat','Madhya Pradesh','Chhattisgarh','Telangana','Karnataka','Goa'],
+ Manipur:['Nagaland','Assam','Mizoram'],
+ Meghalaya:['Assam'],
+ Mizoram:['Assam','Manipur','Tripura'],
+ Nagaland:['Assam','Arunachal Pradesh','Manipur'],
+ Odisha:['West Bengal','Jharkhand','Chhattisgarh','Andhra Pradesh'],
+ Punjab:['Himachal Pradesh','Haryana','Rajasthan','Jammu and Kashmir','Chandigarh'],
+ Rajasthan:['Punjab','Haryana','Uttar Pradesh','Madhya Pradesh','Gujarat'],
+ Sikkim:['West Bengal'],
+ 'Tamil Nadu':['Kerala','Karnataka','Andhra Pradesh'],
+ Telangana:['Maharashtra','Chhattisgarh','Andhra Pradesh','Karnataka'],
+ Tripura:['Assam','Mizoram'],
+ 'Uttar Pradesh':['Uttarakhand','Himachal Pradesh','Haryana','Delhi','Rajasthan','Madhya Pradesh','Chhattisgarh','Jharkhand','Bihar'],
+ Uttarakhand:['Himachal Pradesh','Uttar Pradesh'],
+ 'West Bengal':['Assam','Bihar','Jharkhand','Odisha','Sikkim'],
+ Delhi:['Haryana','Uttar Pradesh'],
+ Chandigarh:['Punjab','Haryana'],
+ Ladakh:['Jammu and Kashmir','Himachal Pradesh']
+};
+export function radioReachTier(distance){if(distance==null)return 'distance unavailable';if(indiaRadioMode==='FM')return distance<=150?'local/regional distance':distance<=500?'regional fringe distance':'long-distance FM DX';return distance<=300?'nearby MW distance':distance<=1000?'regional/night-path distance':'long-distance MW DX'}
+export function renderIndiaRadio(data){
+ const rxLat=Number($('lat').value),rxLon=Number($('lon').value),localRadius=Math.min(50,Math.max(1,Number($('radioLocalRange').value)||50)),nearbyMax=Math.min(200,Math.max(localRadius+1,Number($('radioNearbyRange').value)||200)),scope=$('radioScope').value,localCity=radioLocalCity(),rxState=radioReceiverState(),rxCountry=rxState==='Bangladesh'?'BD':rxState?'IN':'';
+ $('radioLocalRange').value=String(localRadius);$('radioNearbyRange').value=String(nearbyMax);
+ const rows=[...indiaRadioRows].map(row=>({...row,distance:row.lat!=null&&row.lon!=null?distanceKm(rxLat,rxLon,Number(row.lat),Number(row.lon)):null,local:radioCanonical(row.city)===localCity,country:row.state==='Bangladesh'?'BD':'IN'})).filter(row=>{
+  if(scope==='local')return row.distance!==null&&row.distance<=localRadius;
+  if(scope==='nearby')return !!rxState&&row.country===rxCountry&&row.state===rxState&&row.distance!==null&&row.distance>localRadius&&row.distance<=nearbyMax;
+  if(scope==='neighborStates'){const bordering=radioNeighborStateMap[rxState]||[];return rxCountry==='IN'&&bordering.includes(row.state)&&row.country==='IN'}
+  if(scope==='state')return !!rxState&&row.country===rxCountry&&row.state===rxState;
+  if(scope==='country')return !!rxCountry&&row.country===rxCountry;
+  return scope==='all';
+ }).sort((a,b)=>(a.distance??Infinity)-(b.distance??Infinity));
+ const visible=rows.slice(0,100),catalogue=data.catalogue||{},scopeLabel={local:`within ${localRadius} km`,nearby:`${localRadius}–${nearbyMax} km · same state and country`,neighborStates:`bordering states of ${rxState||'unknown state'} · India only`,state:`${rxState||'state unavailable'} only`,country:rxCountry==='BD'?'Bangladesh only':rxCountry==='IN'?'India only':'country unavailable',all:'all sourced countries'}[scope];
+ $('radioStatus').textContent=`${visible.length.toLocaleString()} ${indiaRadioMode} entries · scope: ${scopeLabel} · distances use station-city centres and are approximate. Reception is not predicted.`;
+ if(!visible.length){$('radioCards').innerHTML='<div class="notice">No stations match this scope and range. Check the receiver location and coordinates, or widen the radius.</div>';return}
+ $('radioCards').innerHTML=visible.map(row=>`<article class="radioCard"><h3>${esc(row.station)}</h3><div class="radioFreq">${esc(row.frequency_display)}</div><div class="radioMeta">${esc([row.city,row.state].filter(Boolean).join(', '))}${row.distance==null?'':' · approx. '+Math.round(row.distance).toLocaleString()+' km away'} · ${esc(radioReachTier(row.distance))}</div><div class="radioNote"><b>Source: ${esc(row.source_label||'Wikipedia listing')}</b><br>${esc(row.data_quality)}${row.details?`<br>${esc(row.details)}`:''}<br><span>Antenna: ${esc(radioAntennaNote(Number(row.frequency_khz)))}</span><br><a href="${esc(safeUrl(row.station_url))}" target="_blank" rel="noopener">Station article ↗</a> · <a href="${esc(safeUrl(row.page_url))}" target="_blank" rel="noopener">Frequency list ↗</a></div></article>`).join('')
+}
+export function rerenderIndiaRadio(){if(indiaRadioRows.length)renderIndiaRadio({count:indiaRadioRows.length,catalogue:{updated_at:''}})}
+export async function initIndiaRadio(){try{const config=await fetch('/api/config').then(r=>r.json()),modes=config.modes||{},buttons=[...document.querySelectorAll('[data-radio-mode]')],enabled=buttons.filter(b=>modes[b.dataset.radioMode.toLowerCase()]?.enabled);buttons.forEach(b=>b.hidden=!modes[b.dataset.radioMode.toLowerCase()]?.enabled);if(!enabled.length){$('indiaRadioPanel').hidden=true;return}if(!modes[indiaRadioMode.toLowerCase()]?.enabled){indiaRadioMode=enabled[0].dataset.radioMode;enabled[0].setAttribute('aria-pressed','true')}enabled.forEach(button=>button.addEventListener('click',()=>{indiaRadioMode=button.dataset.radioMode;buttons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)));setRadioAntennaOptions();loadIndiaRadio()}));setRadioAntennaOptions();['radioAntenna','radioLocalRange','radioNearbyRange','radioScope'].forEach(id=>$(id).addEventListener('change',()=>{if(indiaRadioRows.length)renderIndiaRadio({count:indiaRadioRows.length,catalogue:{updated_at:''}})}));let radioQueryTimer;$('radioQuery').addEventListener('input',()=>{clearTimeout(radioQueryTimer);radioQueryTimer=setTimeout(loadIndiaRadio,250)});$('radioRefresh').addEventListener('click',async()=>{const button=$('radioRefresh');button.disabled=true;button.textContent='Updating…';$('radioStatus').textContent='Refreshing SW schedules and India FM/MW listings, including AIR from the All India Radio page…';try{const started=await fetch('/api/radio/update',{method:'POST'});if(!started.ok)throw new Error('Could not start catalogue refresh');let running=true;while(running){await new Promise(resolve=>setTimeout(resolve,1200));const status=await fetch('/api/status').then(r=>r.json());running=!!status.refresh_running;if(!running){const radio=status.radio_catalogue||{};$('radioStatus').textContent=`Update finished. India radio catalogue: ${Number(radio.count||0)} records · ${radio.updated_at?formatUpdated(radio.updated_at):'refresh failed; see database status above'}.`;}}await loadIndiaRadio()}catch(error){$('radioStatus').textContent=`Update failed: ${error.message}`}finally{button.disabled=false;button.textContent='Refresh radio data'}});loadIndiaRadio()}catch(error){$('radioStatus').textContent=`Radio mode configuration unavailable: ${error.message}`}}
