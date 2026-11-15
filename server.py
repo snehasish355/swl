@@ -505,14 +505,12 @@ def refresh_worker() -> None:
             schedule_db.update_full_sources()
             log.info("refresh: SW schedules ok")
         except Exception as exc:
-            log.error("refresh: SW schedules FAILED: %s
-%s", exc, traceback.format_exc())
+            log.error("refresh: SW schedules FAILED: %s\n%s", exc, traceback.format_exc())
             schedule_db.record_failure("shortwave.am", str(exc))
         try:
             india_radio.refresh()
         except Exception as exc:
-            log.error("refresh: radio catalogue FAILED: %s
-%s", exc, traceback.format_exc())
+            log.error("refresh: radio catalogue FAILED: %s\n%s", exc, traceback.format_exc())
             schedule_db.record_failure("wikipedia.india.radio", str(exc))
     finally:
         log.info("refresh: finished")
