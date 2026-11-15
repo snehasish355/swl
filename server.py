@@ -528,11 +528,20 @@ def start_refresh() -> bool:
     return True
 
 
+class QuietServer(ThreadingHTTPServer):
+    """Ignore clients that disconnect mid-response instead of printing a traceback."""
+
+    def handle_error(self, request, client_address) -> None:
+        if issubclass(sys.exc_info()[0] or Exception, ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
+
 def main() -> None:
     logging.basicConfig(stream=sys.stdout, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     schedule_db.init_db()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server = QuietServer((HOST, PORT), Handler)
     server.daemon_threads = True
     print(f"SWL Band Finder is running at http://{HOST}:{PORT}/")
     print("Keep this window open while using the app. Press Ctrl+C to stop.")
