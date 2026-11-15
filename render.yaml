@@ -1,0 +1,18 @@
+# Render Blueprint: free Docker web service built from ./Dockerfile.
+services:
+  - type: web
+    name: swl-band-finder
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: SWL_PORT
+        value: "10000"
+      # Must match your public hostname, or the host check rejects POSTs.
+      # Change this if Render gives you a different name than swl-band-finder.
+      - key: SWL_ALLOWED_HOSTS
+        value: swl-band-finder.onrender.com
+      - key: SWL_DISABLE_SHUTDOWN
+        value: "1"
+      - key: OPENWEATHER_API_KEY
+        sync: false

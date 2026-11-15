@@ -480,6 +480,9 @@ class Handler(BaseHTTPRequestHandler):
                                  "catalogue": india_radio.status()})
             return
         if parsed.path == "/api/shutdown":
+            if os.environ.get("SWL_DISABLE_SHUTDOWN"):
+                self.send_json(403, {"error": "Shutdown is disabled on this deployment."})
+                return
             self.send_json(200, {"stopping": True})
             threading.Thread(target=self.server.shutdown, name="server-shutdown", daemon=True).start()
             return
