@@ -9,8 +9,10 @@ import datetime as dt
 import hashlib
 import html
 import json
+import logging
 import re
 import sqlite3
+import time
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -141,12 +143,18 @@ class ArticleParser(HTMLParser):
             self.cell_text.append(data)
 
 
+log = logging.getLogger("swl.radio")
+
+
 def _get(url: str) -> bytes:
+    started = time.monotonic()
+    log.info("GET %s", url[:90])
     request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html, application/json"})
     with urllib.request.urlopen(request, timeout=25) as response:
         data = response.read(16_000_001)
     if len(data) > 16_000_000:
         raise RuntimeError("Wikipedia response exceeded 16 MB")
+    log.info("GET ok %s: %d bytes in %.1fs", url[:90], len(data), time.monotonic() - started)
     return data
 
 
@@ -432,6 +440,7 @@ def apply_official_overrides(records: list[dict]) -> list[dict]:
 
 
 def refresh() -> dict:
+    log.info("radio refresh: start")
     fm_parser, fm_url = _article("FM broadcasting in India")
     air_parser, air_url = _article("All India Radio")
     bd_parser, bd_url = _article("Bangladesh Betar")
@@ -455,6 +464,7 @@ def refresh() -> dict:
             remaining_fm_rows.append(row)
     fm_rows = remaining_fm_rows
     records = fm_rows + air_rows + bd_rows
+    log.info("parsed rows: fm=%d air=%d betar=%d", len(fm_rows), len(air_rows), len(bd_rows))
     records = apply_official_overrides(records)
     # Keep the old cache intact if upstream structure changes or parsing fails.
     if len(records) < 10:
@@ -488,6 +498,7 @@ def refresh() -> dict:
                 ON CONFLICT(source) DO UPDATE SET status='ok',updated_at=excluded.updated_at,
                 row_count=excluded.row_count,message=excluded.message""",
                 (source_name, "ok", now, count, url))
+    log.info("radio refresh: done, %d records saved", len(records))
     return {"count": len(records), "updated_at": now,
             "sources": {"fm_india": len(fm_rows), "air_india": len(air_rows), "bangladesh_betar": len(bd_rows)}}
 
@@ -538,7 +549,11 @@ def status() -> dict:
             updated = db.execute("SELECT MAX(updated_at) FROM india_radio").fetchone()[0]
         except sqlite3.OperationalError:
             count, updated = 0, ""
-    return {"count": count, "updated_at": updated or "", "sources": [FM_PAGE, AIR_PAGE, BANGLADESH_PAGE]}
+        try:
+            err = db.execute("SELECT message FROM source_state WHERE source='wikipedia.india.radio' AND status='error'").fetchone()
+        except sqlite3.OperationalError:
+            err = None
+    return {"count": count, "updated_at": updated or "", "last_error": err[0] if err else "", "sources": [FM_PAGE, AIR_PAGE, BANGLADESH_PAGE]}
 
 
 def needs_refresh(days: int = 7) -> bool:

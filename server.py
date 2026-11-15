@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
+import sys
+import traceback
 import os
 import re
 import threading
@@ -495,16 +498,24 @@ refresh_running = False
 
 def refresh_worker() -> None:
     global refresh_running
+    log = logging.getLogger("swl.refresh")
+    log.info("refresh: start")
     try:
         try:
             schedule_db.update_full_sources()
+            log.info("refresh: SW schedules ok")
         except Exception as exc:
+            log.error("refresh: SW schedules FAILED: %s
+%s", exc, traceback.format_exc())
             schedule_db.record_failure("shortwave.am", str(exc))
         try:
             india_radio.refresh()
         except Exception as exc:
+            log.error("refresh: radio catalogue FAILED: %s
+%s", exc, traceback.format_exc())
             schedule_db.record_failure("wikipedia.india.radio", str(exc))
     finally:
+        log.info("refresh: finished")
         with refresh_lock:
             refresh_running = False
 
@@ -520,6 +531,8 @@ def start_refresh() -> bool:
 
 
 def main() -> None:
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     schedule_db.init_db()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     server.daemon_threads = True
