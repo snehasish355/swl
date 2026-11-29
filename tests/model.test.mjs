@@ -5,7 +5,7 @@ import {computeModel, solar, geomagLat, ionosphere, mufFactor, normCdf} from '..
 import {estimateStation, minutesLeft} from '../static/js/stationmodel.js';
 import {bearing, distanceKm} from '../static/js/geo.js';
 import {toCsv} from '../static/js/logbook.js';
-import {sortByFrequency, paginate, pageNumbers} from '../static/js/util.js';
+import {sortByFrequency, joinBackToBack, countryGroups, paginate, pageNumbers} from '../static/js/util.js';
 
 const base = {lat: 22.57, lon: 88.36, date: '2026-11-14', time: '21:00', tz: '5.5', sfi: 119, kp: 1,
   noise: 'suburban', stormWx: false, pathKm: 3000, antennaType: 'wire', wireFt: 10, feed: 'hiz',
@@ -129,12 +129,31 @@ test('CSV export neutralises spreadsheet formulas and quotes', () => {
   assert.ok(row.includes('"a ""b"", c"'));
 });
 
-test('search results sort by frequency in either direction, on-air first on a tie', () => {
-  const rows = [{frequency_khz: 6100, on_air: false}, {frequency_khz: 5900}, {frequency_khz: 6100, on_air: true}, {frequency_khz: 7200}];
-  const view = order => sortByFrequency(rows, order).map(r => `${r.frequency_khz}${r.on_air ? '*' : ''}`);
-  assert.deepEqual(view('asc'), ['5900', '6100*', '6100', '7200']);
-  assert.deepEqual(view('desc'), ['7200', '6100*', '6100', '5900']);
+test('search results sort by frequency, then broadcaster country, then start time', () => {
+  const row = (frequency_khz, broadcaster_country, start_utc) => ({frequency_khz, broadcaster_country, start_utc});
+  const rows = [row(6100, '', '01:00'), row(5900, 'US', '03:00'), row(6100, 'US', '00:00'), row(6100, 'CN', '09:00'), row(6100, 'CN', '02:00')];
+  const view = order => sortByFrequency(rows, order).map(r => `${r.frequency_khz} ${r.broadcaster_country || '?'} ${r.start_utc}`);
+  assert.deepEqual(view('asc'), ['5900 US 03:00', '6100 CN 02:00', '6100 CN 09:00', '6100 US 00:00', '6100 ? 01:00']);
+  assert.deepEqual(view('desc'), ['6100 CN 02:00', '6100 CN 09:00', '6100 US 00:00', '6100 ? 01:00', '5900 US 03:00']);
   assert.equal(rows[0].frequency_khz, 6100);
+});
+
+test('back-to-back slots join and each country gets one card per frequency', () => {
+  const s = (start_utc, end_utc, extra = {}) => ({frequency_khz: 15125, station: 'China Radio Int.', language: 'English', site: 'Beijing',
+    days: 'Everyday', broadcaster_country: 'CN', start_utc, end_utc, on_air: false, source_count: 2, last_seen: '2026-11-29', ...extra});
+  const rows = [s('00:00', '01:00'), s('01:00', '02:00', {on_air: true, source_count: 1}),
+    s('16:00', '17:00', {language: 'Arabic', site: 'Mali'}), s('17:00', '18:00', {language: 'Swahili', site: 'Mali'}),
+    s('11:00', '12:00', {station: 'Voice of America', broadcaster_country: 'US'})];
+  const joined = joinBackToBack(sortByFrequency(rows));
+  assert.deepEqual(joined.map(x => `${x.start_utc}-${x.end_utc}`), ['00:00-02:00', '16:00-17:00', '17:00-18:00', '11:00-12:00']);
+  assert.equal(joined[0].on_air, true);
+  assert.equal(joined[0].source_count, 1);
+  const noted = joinBackToBack([s('00:00', '01:00', {other_windows: ['X']}), s('01:00', '02:00', {other_windows: ['X']})]);
+  assert.deepEqual(noted[0].other_windows, ['X']);
+  assert.deepEqual(joined[0].segments.map(x => x.start_utc), ['00:00', '01:00']);
+  assert.deepEqual(joinBackToBack(joined).map(x => x.segments?.length || 1), [2, 1, 1, 1]);  // safe to run again
+  assert.deepEqual(countryGroups(joined).map(g => [g.country, g.indices.length]), [['CN', 3], ['US', 1]]);
+  assert.equal(countryGroups([s('00:00', '01:00', {broadcaster_country: ''})])[0].country, '??');
 });
 
 test('pagination slices, clamps and abbreviates page numbers', () => {

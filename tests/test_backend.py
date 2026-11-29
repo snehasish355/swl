@@ -241,6 +241,28 @@ class Database(unittest.TestCase):
             db.execute("DELETE FROM schedules WHERE source_key='gz'")
         schedule_db._gazetteer_cache["stamp"] = None
 
+    def test_a_long_listing_over_hourly_slots_corroborates_them(self):
+        r = self._row
+        hour = lambda src, a, b: r(src, "China Radio Int.", "Beijing", language="English", start_utc=a, end_utc=b)
+        rows = [hour("shortwave.am", "00:00", "01:00"), hour("shortwave.am", "01:00", "02:00"),
+                hour("shortwave.live", "00:00", "01:00"), hour("shortwave.live", "01:00", "02:00"),
+                r("short-wave.info", "China Radio International", "Beijing", language="English", start_utc="00:00", end_utc="01:57")]
+        out = sorted(schedule_db.combine_records(rows), key=lambda g: g["start_utc"])
+        self.assertEqual([(g["start_utc"], g["end_utc"], g["source_count"]) for g in out], [("00:00", "01:00", 3), ("01:00", "02:00", 3)])
+        self.assertEqual(out[0]["other_windows"], ["Short-Wave.Info: 00:00–01:57"])
+
+    def test_broadcaster_and_transmitter_countries(self):
+        r = self._row
+        rows = [r("shortwave.live", "Relay Voice", "🇲🇱 Mali", language="Arabic", country_code="CHN"),
+                r("short-wave.info", "Info Only", "Somewhere", language="English", country_code="OMA"),
+                r("shortwave.am", "Nobody Says", "Elsewhere", language="English", frequency_khz=9999.0)]
+        schedule_db._gazetteer_cache["stamp"] = None
+        out = {g["station"]: g for g in schedule_db.combine_records(rows)}
+        self.assertEqual((out["Relay Voice"]["broadcaster_country"], out["Relay Voice"]["transmitter_country"]), ("CN", "ML"))
+        self.assertEqual((out["Info Only"]["broadcaster_country"], out["Info Only"]["transmitter_country"]), ("", "OM"))
+        self.assertEqual((out["Nobody Says"]["broadcaster_country"], out["Nobody Says"]["transmitter_country"]), ("", ""))
+        self.assertEqual([schedule_db.iso_country(c) for c in ("G", "TKS", "CLA", "XUU", "ml")], ["GB", "CN", "CLA", "", "ML"])
+
     def test_signal_type_guesses(self):
         st = schedule_db.signal_type
         self.assertEqual(st({"station": "US Air Force Messages", "language": "English"}), "ssb")

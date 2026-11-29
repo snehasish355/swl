@@ -37,6 +37,10 @@ Schedule sources often list several stations on one frequency. The app sorts the
 
 **1. Merge listings of the same broadcast.** Rows from Shortwave.am, Shortwave.live and Short-Wave.Info are merged when they share the frequency, transmitter site and time window, even when the sources spell things differently: "WWV" / "WWV Colorado (m.ann.)", "China Radio Int." / "China Radio International", "Hausa" / "Haussa", "Pucheng" / "Pucheng (Shaanxi)", "00:00–00:00 1234567" / "00:00–24:00 Everyday". Different sources whose time windows overlap but differ are also merged, because one transmitter cannot carry two programmes on one frequency at once; the card shows the most recently fetched window and notes the other. Entries from one source in different time slots stay separate (Voice of Korea, for example, uses one frequency for several hours in different languages). Rows without coordinates take them from the same named site elsewhere in the database, marked "from site name".
 
+Listings that one source gives as a single long slot over several hourly slots from another source count as confirmation of those slots, not as an extra listing.
+
+**Results are grouped** into one card per broadcaster country on each frequency, with each broadcast as a time slot inside and back-to-back hours joined. The broadcaster country (whose station it is) comes from Shortwave.live; the transmitter country (where the signal leaves from, often a relay) from the site's flag or Short-Wave.Info. When only other listings of the same station or site name state it, the card or slot says so; when no source does, it shows "Country not listed". A country code in the site search matches the transmitter country.
+
 **2. Rank what is on air for your location.** For the selected date and time, every station within 1 kHz is estimated along its own great-circle path (hop midpoints for the ionosphere, the listener's noise, the transmitter's power and beam). AM has no capture effect, so:
 
 | Tag | Meaning |
@@ -72,6 +76,7 @@ Day fields are parsed in every form the sources use: digit lists with gaps (`1..
 | `static/js/stationmodel.js` | Pure per-station estimate, co-channel verdict, signal-type and confidence labels |
 | `static/js/data.js`, `geo.js`, `util.js`, `storage.js` | Band/antenna tables, great-circle maths, helpers, localStorage |
 | `static/js/onair.js`, `logbook.js`, `collapse.js` | On-air dashboard, favourites and log, collapsible cards |
+| `static/js/cards.js` | Country cards and time slots in search results |
 | `static/js/main.js` | Remaining page logic (weather, map, schedule search, filters, paging) |
 | `tests/` | Backend (`unittest`) and model (`node:test`) tests |
 

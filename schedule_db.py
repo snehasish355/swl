@@ -488,12 +488,25 @@ def query_schedule(params: dict[str, str], at: dt.datetime | None = None) -> lis
     """Read matching rows only from the local database; on_air is worked out for `at` (UTC, default now)."""
     init_db()
     clauses, values = scope_clause(params)
+    wanted = _transmitter_code(params.get("txsite", ""))
+    if wanted:
+        clauses, values = ["1=1"], []
     with connect() as db:
         rows = [dict(row) for row in db.execute(
             "SELECT * FROM schedules WHERE " + " AND ".join(clauses) + " ORDER BY frequency_khz, station COLLATE NOCASE", values)]
     # The stored on-air flag is not used: Shortwave.am and Short-Wave.Info report it for the moment
     # they were fetched. combine_records works it out for `at`.
-    return combine_records(_fill_coordinates(rows), at)
+    groups = combine_records(_fill_coordinates(rows), at)
+    return [g for g in groups if g["transmitter_country"] == wanted] if wanted else groups
+
+
+def _transmitter_code(text: str) -> str:
+    """ISO code when the site search is a country code (ITU such as CHN or G, or ISO such as CN)."""
+    code = str(text or "").strip()
+    if not code.isupper() or len(code) > 3:
+        return ""
+    iso = iso_country(code)
+    return "" if iso == CLANDESTINE else iso
 
 
 def scope_clause(params: dict[str, str]) -> tuple[list[str], list]:
@@ -531,6 +544,37 @@ def _norm(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
 
 
+# Sources use ITU country codes; the page uses ISO 3166-1 alpha-2.
+_ITU_PAIRS = (
+    "AFG AF AFS ZA ALB AL ALG DZ ALS US ARG AR ARM AM ARS SA ASC SH AUS AU AUT AT AZE AZ AZR PT B BR BDI BI BEL BE "
+    "BER BM BGD BD BHR BH BIH BA BLR BY BOL BO BOT BW BRU BN BTN BT BUL BG CAN CA CBG KH CHL CL CHN CN CLM CO CLN LK "
+    "CNR ES COG CG CTI CI CUB CU CVA VA CYM KY CYP CY CZE CZ D DE DJI DJ DNK DK E ES EGY EG EQA EC ERI ER EST EE "
+    "ETH ET F FR FIN FI FJI FJ G GB GAB GA GHA GH GRC GR GRL GL GUI GN GUM GU HKG HK HNG HU HOL NL HRV HR HWA US "
+    "I IT IND IN INS ID IRL IE IRN IR IRQ IQ ISL IS ISR IL J JP JOR JO KAZ KZ KEN KE KGZ KG KOR KR KRE KP KWT KW "
+    "LAO LA LBN LB LBR LR LTU LT LUX LU LVA LV MAU MU MDA MD MDG MG MEX MX MKD MK MLA MY MLI ML MMR MM MNG MN "
+    "MRT MQ MWI MW MYA MM NCG NI NGR NE NIG NG NOR NO NPL NP NZL NZ OCE PF OMA OM PAK PK PHL PH PNG PG PNR PA "
+    "POL PL POR PT PRU PE PTR PR QAT QA REU RE ROU RO RRW RW RUS RU S SE SDN SD SEN SN SEY SC SLM SB SNG SG SOM SO "
+    "SRB RS SRL SL SUI CH SVK SK SVN SI SWZ SZ SYR SY TCD TD THA TH TIB CN TJK TJ TKS CN TRD TT TUR TR TWN TW "
+    "TZA TZ UAE AE UGA UG UKR UA USA US UZB UZ VEN VE VTN VN VUT VU YEM YE ZMB ZM ZWE ZW")
+ITU_TO_ISO = dict(zip(_ITU_PAIRS.split()[::2], _ITU_PAIRS.split()[1::2]))
+CLANDESTINE = "CLA"  # opposition and clandestine broadcasters have no country
+
+
+def iso_country(code: str) -> str:
+    """ISO alpha-2 for a source's country code, CLANDESTINE, or "" when unknown."""
+    code = str(code or "").strip().upper()
+    if code == CLANDESTINE:
+        return code
+    return ITU_TO_ISO.get(code, code if len(code) == 2 and code.isalpha() else "")
+
+
+def flag_country(site: str) -> str:
+    """ISO code from the flag emoji Shortwave.live puts before a transmitter site."""
+    match = re.search("[\U0001F1E6-\U0001F1FF]{2}", str(site or ""))
+    code = "".join(chr(ord(c) - 0x1F1E6 + ord("A")) for c in match.group()) if match else ""
+    return {"IC": "ES"}.get(code, code)  # the Canary Islands have no flag image of their own
+
+
 def _site_keys(site: str) -> list[str]:
     """Lookup keys for a transmitter site: the whole name, and the name without its "(region)" note."""
     text = re.sub(r"[^\w\s(),'-]", "", str(site or ""), flags=re.UNICODE)
@@ -541,6 +585,22 @@ def _site_keys(site: str) -> list[str]:
 _gazetteer_cache: dict = {"stamp": None, "places": {}}
 
 
+def _unique(pairs) -> dict[str, str]:
+    """key -> value, only for keys that always have the same value."""
+    seen: dict[str, set] = {}
+    for key, value in pairs:
+        if key and value:
+            seen.setdefault(key, set()).add(value)
+    return {key: next(iter(values)) for key, values in seen.items() if len(values) == 1}
+
+
+def _country_lookups() -> dict:
+    """Station name -> broadcaster country and site name -> transmitter country, learned from every
+    Shortwave.live row (the one source that states both)."""
+    _gazetteer()
+    return _gazetteer_cache
+
+
 def _gazetteer() -> dict[str, tuple[float, float]]:
     """Site name -> coordinates, from rows that list them. Names used for places far apart are left out."""
     with connect() as db:
@@ -549,6 +609,7 @@ def _gazetteer() -> dict[str, tuple[float, float]]:
         if _gazetteer_cache["stamp"] == stamp:
             return _gazetteer_cache["places"]
         located = db.execute("SELECT site, lat, lon FROM schedules WHERE lat IS NOT NULL AND lon IS NOT NULL").fetchall()
+        live = db.execute("SELECT station, site, country_code FROM schedules WHERE source='shortwave.live'").fetchall()
     seen: dict[str, list[tuple[float, float]]] = {}
     for site, lat, lon in located:
         for key in _site_keys(site):
@@ -558,7 +619,15 @@ def _gazetteer() -> dict[str, tuple[float, float]]:
         lat0, lon0 = points[0]
         if all(_km(lat0, lon0, lat, lon) <= 50 for lat, lon in points):
             places[key] = (sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points))
-    _gazetteer_cache.update(stamp=stamp, places=places)
+    broadcasters: dict[str, set] = {}
+    for station, _, code in live:
+        if iso_country(code):
+            broadcasters.setdefault(station, set()).add(iso_country(code))
+    _gazetteer_cache.update(
+        stamp=stamp, places=places, by_name={},
+        station_countries=_unique((_norm(name), next(iter(c))) for name, c in broadcasters.items() if len(c) == 1),
+        live_names={name: next(iter(c)) for name, c in broadcasters.items() if len(c) == 1},
+        site_countries=_unique((key, flag_country(site)) for _, site, _ in live for key in _site_keys(site)))
     return places
 
 
@@ -611,7 +680,8 @@ def _sites_match(a: dict, b: dict) -> bool:
 
 
 def _name_tokens(value: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", str(value or "").lower())
+    """Words and numbers separately, so "CNR1" and "CNR 1" compare alike."""
+    return re.findall(r"[a-z]+|[0-9]+", str(value or "").lower())
 
 
 def _names_match(a: str, b: str) -> bool:
@@ -747,6 +817,47 @@ def _drop_superseded_cache_rows(rows: list[dict]) -> list[dict]:
     return [r for r in rows if id(r) not in stale]
 
 
+def _broadcaster_by_name(station: str, look: dict) -> str:
+    """The country Shortwave.live gives this station name elsewhere, also matching abbreviations word for
+    word ("China Radio International" / "China Radio Int."). Empty unless every match agrees."""
+    if station not in look["by_name"]:
+        found = look["station_countries"].get(_norm(station))
+        if not found:
+            n = len(_name_tokens(station))
+            codes = {code for name, code in look["live_names"].items()
+                     if len(_name_tokens(name)) == n and _names_match(name, station)}
+            found = next(iter(codes)) if len(codes) == 1 else ""
+        look["by_name"][station] = found
+    return look["by_name"][station]
+
+
+def _set_countries(group: dict, look: dict) -> None:
+    """broadcaster_country: whose station it is. transmitter_country: where the signal leaves from
+    (often a relay abroad). *_inferred marks values taken from other listings, not from this one."""
+    claims = group.get("site_claims") or []
+    live = [c for c in claims if c["source"] == "shortwave.live"]
+    broadcaster = next((iso_country(c["code"]) for c in live if iso_country(c["code"])), "")
+    group["broadcaster_inferred"] = False
+    if not broadcaster:
+        broadcaster = (_broadcaster_by_name(group["station"], look)
+                       or _broadcaster_by_name(group.get("station_source_label") or "", look))
+        group["broadcaster_inferred"] = bool(broadcaster)
+    # Only claims about the site that is shown may name the transmitter country.
+    shown = {"site": group.get("site", ""), "lat": group.get("lat"), "lon": group.get("lon")}
+    here = [c for c in claims if _sites_match(shown, c)]
+    transmitter = flag_country(group.get("site", "")) or next((flag_country(c["site"]) for c in here if flag_country(c["site"])), "")
+    if not transmitter:
+        # Short-Wave.Info's country code is the transmitter site's country.
+        transmitter = next((iso_country(c["code"]) for c in here if c["source"] == "short-wave.info" and iso_country(c["code"])), "")
+    group["transmitter_inferred"] = False
+    if not transmitter:
+        known = look["site_countries"]
+        transmitter = next((known[k] for k in _site_keys(group.get("site", "")) if k in known), "")
+        group["transmitter_inferred"] = bool(transmitter)
+    group["broadcaster_country"] = broadcaster
+    group["transmitter_country"] = "" if transmitter == CLANDESTINE else transmitter
+
+
 def _settle_site(group: dict) -> None:
     """When sources name different sites for one broadcast, show the site most of them agree on."""
     claims = group.get("site_claims") or []
@@ -767,6 +878,44 @@ def _settle_site(group: dict) -> None:
     group["other_sites"] = [f"{c[0]['source']}: {c[0]['site']}" for c in clusters[1:]]
 
 
+def _covers(outer: dict, inner: dict, slack: int = 5) -> bool:
+    """The inner time window lies inside the outer one, give or take a few minutes."""
+    def span(r):
+        start = _minutes(r["start_utc"])
+        return start, (_minutes(r["end_utc"]) - start) % 1440 or 1440
+    (a, long_), (b, short) = span(outer), span(inner)
+    offset = (b - a + slack) % 1440 - slack
+    return short < long_ and offset + short <= long_ + slack
+
+
+def _same_programme(a: dict, b: dict) -> bool:
+    """Same station, language, area and site, whatever the hours."""
+    da, db_ = _day_set(a.get("days", "")), _day_set(b.get("days", ""))
+    return (_names_match(a["station"], b["station"]) and _languages_match(a["language"], b["language"])
+            and _targets_match(a.get("target", ""), b.get("target", "")) and _sites_match(a, b)
+            and (da is None or db_ is None or bool(da & db_)))
+
+
+def _split_spanning(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Separate listings that cover two or more consecutive slots which another source lists one by one
+    (00:00-01:57 against 00:00-01:00 and 01:00-02:00). They corroborate those slots instead of
+    forming a listing of their own that overlaps them."""
+    by_freq: dict[float, list[dict]] = {}
+    for row in rows:
+        by_freq.setdefault(round(float(row["frequency_khz"]), 1), []).append(row)
+    spanning = []
+    for same in by_freq.values():
+        for row in same:
+            windows: dict[str, set] = {}
+            for other in same:
+                if other["source"] != row["source"] and _covers(row, other) and _same_programme(row, other):
+                    windows.setdefault(other["source"], set()).add((_clock(other["start_utc"]), _clock(other["end_utc"])))
+            if any(len(found) >= 2 for found in windows.values()):
+                spanning.append(row)
+    skip = {id(r) for r in spanning}
+    return [r for r in rows if id(r) not in skip], spanning
+
+
 def combine_records(rows: list[dict], at: dt.datetime | None = None) -> list[dict]:
     """Merge matching cross-site schedule rows without conflating transmitter sites.
     on_air is recomputed for `at` from the merged time window."""
@@ -781,7 +930,7 @@ def combine_records(rows: list[dict], at: dt.datetime | None = None) -> list[dic
         if alias:
             row.update(station_source_label=row["station"], station=alias["display_name"],
                        station_name_source_url=alias["evidence_url"], station_name_verified=True)
-    rows = _drop_superseded_cache_rows(rows)
+    rows, spanning = _split_spanning(_drop_superseded_cache_rows(rows))
     # Rows with coordinates first, so a group gets its location before rows that lack one are compared with it.
     rows.sort(key=lambda row: (row.get("lat") is None, priority.get(row["source"], 9)))
     groups: list[dict] = []
@@ -791,7 +940,8 @@ def combine_records(rows: list[dict], at: dt.datetime | None = None) -> list[dic
         match = (next((group for group in candidates if _same_transmission(group, row)), None)
                  or next((group for group in candidates if _same_transmission(group, row, loose_site=True)), None))
         claim = {"site": row.get("site", ""), "lat": row.get("lat"), "lon": row.get("lon"),
-                 "coords_estimated": bool(row.get("coords_estimated")), "source": row["source"]}
+                 "coords_estimated": bool(row.get("coords_estimated")), "source": row["source"],
+                 "code": row.get("country_code", "")}
         if match is None:
             match = dict(row)
             match["sources"] = [row["source"]]
@@ -830,8 +980,26 @@ def combine_records(rows: list[dict], at: dt.datetime | None = None) -> list[dic
             for key in ("site", "language", "target", "days", "country_code"):
                 if row.get(key) not in (None, "", "?"):
                     match[key] = row[key]
+    for row in spanning:
+        label = labels.get(row["source"], row["source"])
+        for group in by_freq.get(round(float(row["frequency_khz"]), 1), []):
+            if not (_covers(row, group) and _same_programme(row, group)):
+                continue
+            if row["source"] not in group["sources"]:
+                group["sources"].append(row["source"])
+                group["source_names"].append(label)
+            group["last_seen"] = max(group["last_seen"], row.get("updated_at", ""))
+            group.setdefault("other_windows", []).append(f"{label}: {row['start_utc']}–{row['end_utc']}")
+            group["site_claims"].append({"site": row.get("site", ""), "lat": row.get("lat"), "lon": row.get("lon"),
+                                         "coords_estimated": bool(row.get("coords_estimated")), "source": row["source"],
+                                         "code": row.get("country_code", "")})
+            for key in ("power_kw", "azimuth", "lat", "lon"):
+                if group.get(key) in (None, "", "?") and row.get(key) not in (None, "", "?"):
+                    group[key] = row[key]
+    look = _country_lookups()  # once per call: checking whether it is current scans the table
     for group in groups:
         _settle_site(group)
+        _set_countries(group, look)
         group["on_air"] = schedule_on_air(group["start_utc"], group["end_utc"], group.get("days", ""), at)
         group["source"] =" + ".join(dict.fromkeys(group.pop("source_names")))
         group["source_count"] = len(set(group["sources"]))
