@@ -49,7 +49,7 @@ Schedule sources often list several stations on one frequency. The app sorts the
 
 Listings within 50 km of each other on the same frequency are treated as one transmitter and never as rivals. A listener within ground-wave range of a transmitter hears it regardless of the ionosphere. Unlisted power is assumed to be 100 kW for broadcasters and 10 kW for time, utility and data stations. Each frequency gets a header line summarising what is on air and who is likely heard.
 
-Every card also shows a **signal type** guessed from the station name, language and day field (AM broadcast, time signal, voice SSB, Morse, data, DRM, jammer; no source states the mode) and a **listing confidence** (number of sources, single source, stale after 21 days unseen, or irregular). All three are filters.
+Every card also shows a **signal type** guessed from the station name, language and day field (AM broadcast, time signal, voice SSB, Morse, data, DRM, jammer; no source states the mode) and a **listing confidence** (number of sources, single source, stale after 21 days unseen, or irregular). All three are filters. **My radio can play** hides what your receiver cannot turn into audio: AM only (AM broadcasts and time signals), AM + SSB/CW, AM + SSB + DRM, or everything except jammers for an SDR with data decoders.
 
 Day fields are parsed in every form the sources use: digit lists with gaps (`1.....7`), weekday lists and ranges, "Broadcast only on 3 Nov", "First Saturday of the month". Irregular and "alternative frequency" entries are never assumed to be on air. Short-Wave.Info search results are cached and removed after 30 days without being seen again.
 

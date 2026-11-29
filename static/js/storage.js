@@ -18,7 +18,7 @@ export function lsSet(key, value) {
 
 // Listening conditions worth remembering. Date, time, SFI and K-index are deliberately excluded.
 const SETTING_IDS = ['loc', 'lat', 'lon', 'tz', 'noise', 'pathKm', 'antennaType', 'wireLength', 'feed',
-  'counterpoise', 'loopMinKhz', 'loopMaxKhz', 'beamWidth', 'sectorRange', 'sortOrder', 'pageSize', 'filterType', 'filterConfidence'];
+  'counterpoise', 'loopMinKhz', 'loopMaxKhz', 'beamWidth', 'sectorRange', 'sortOrder', 'pageSize', 'filterType', 'filterConfidence', 'filterReceiver'];
 
 export function saveSettings() {
   const out = {};
@@ -40,6 +40,7 @@ function migrateAntennaDefault(saved) {
 export function restoreSettings() {
   const saved = lsGet('swl.settings', {});
   migrateAntennaDefault(saved);
+  if (saved.filterType === 'listenable') { saved.filterType = 'all'; saved.filterReceiver = saved.filterReceiver || 'am'; }
   SETTING_IDS.forEach(id => {
     const e = $(id);
     if (!e || saved[id] == null) return;
