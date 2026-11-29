@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # The app uses only the Python standard library; nothing to pip install.
-COPY *.py *.html *.json ./
+COPY *.py *.html ./
 COPY static ./static
 
 # Inside a container the server must listen on all interfaces.

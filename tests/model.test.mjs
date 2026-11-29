@@ -5,6 +5,7 @@ import {computeModel, solar, geomagLat, ionosphere, mufFactor, normCdf} from '..
 import {estimateStation, minutesLeft} from '../static/js/stationmodel.js';
 import {bearing, distanceKm} from '../static/js/geo.js';
 import {toCsv} from '../static/js/logbook.js';
+import {sortByFrequency, paginate, pageNumbers} from '../static/js/util.js';
 
 const base = {lat: 22.57, lon: 88.36, date: '2026-11-14', time: '21:00', tz: '5.5', sfi: 119, kp: 1,
   noise: 'suburban', stormWx: false, pathKm: 3000, antennaType: 'wire', wireFt: 10, feed: 'hiz',
@@ -126,4 +127,54 @@ test('CSV export neutralises spreadsheet formulas and quotes', () => {
   const row = csv.split('\r\n')[1];
   assert.ok(row.includes(`"'=HYPERLINK(""x"")"`));
   assert.ok(row.includes('"a ""b"", c"'));
+});
+
+test('search results sort by frequency in either direction, on-air first on a tie', () => {
+  const rows = [{frequency_khz: 6100, on_air: false}, {frequency_khz: 5900}, {frequency_khz: 6100, on_air: true}, {frequency_khz: 7200}];
+  const view = order => sortByFrequency(rows, order).map(r => `${r.frequency_khz}${r.on_air ? '*' : ''}`);
+  assert.deepEqual(view('asc'), ['5900', '6100*', '6100', '7200']);
+  assert.deepEqual(view('desc'), ['7200', '6100*', '6100', '5900']);
+  assert.equal(rows[0].frequency_khz, 6100);
+});
+
+test('pagination slices, clamps and abbreviates page numbers', () => {
+  assert.deepEqual(paginate(50, 3, 24), {page: 3, pages: 3, start: 48, end: 50});
+  assert.equal(paginate(50, 9, 24).page, 3);
+  assert.deepEqual(paginate(0, 4, 24), {page: 1, pages: 1, start: 0, end: 0});
+  assert.deepEqual(paginate(50, 1, 0), {page: 1, pages: 1, start: 0, end: 50});
+  assert.deepEqual(pageNumbers(1, 3), [1, 2, 3]);
+  assert.deepEqual(pageNumbers(1, 47), [1, 2, null, 47]);
+  assert.deepEqual(pageNumbers(4, 47), [1, 2, 3, 4, 5, null, 47]);
+  assert.deepEqual(pageNumbers(20, 47), [1, null, 19, 20, 21, null, 47]);
+});
+
+test('co-channel verdict: dominant, mixed, under, not expected', async () => {
+  const {coChannelVerdict, estimateStation, listingConfidence} = await import('../static/js/stationmodel.js');
+  const p = {...base, lat: 22.57, lon: 88.36, date: '2026-11-29', time: '03:00', tz: '0', sfi: 101, kp: 3,
+    antennaType: 'k480wla', profileLow: 500, profileHigh: 500000};
+  const st = (station, lat, lon, power_kw, f = 15000) => ({station, lat, lon, power_kw, frequency_khz: f, start_utc: '00:00', azimuth: 'ND', signal_type: 'time'});
+  const bpm = st('BPM', 35.0, 109.5, 10), wwv = st('WWV', 40.68, -105.04, 10), wwvh = st('WWVH', 21.99, -159.76, 2.5);
+  const pool = [bpm, wwv, wwvh];
+  assert.equal(coChannelVerdict(bpm, pool, p).kind, 'clear');           // the US stations are too weak to count
+  assert.equal(coChannelVerdict(wwv, pool, p).kind, 'none');
+  const twin = st('Rival', 36.5, 103.8, 10);                             // similar distance and power, another site
+  assert.equal(coChannelVerdict(bpm, [...pool, twin], p).kind, 'mixed');
+  // A second listing 28 km away on the same frequency is the same transmitter, never a rival of itself.
+  assert.equal(coChannelVerdict(bpm, [...pool, st('BPM again', 35.2, 109.7, 10)], p).kind, 'clear');
+  const big = st('Big', 30.6, 104.1, 1000);
+  assert.equal(coChannelVerdict(bpm, [...pool, big], p).kind, 'under');
+  assert.equal(coChannelVerdict(big, [...pool, big], p).kind, 'dominant');
+  assert.equal(coChannelVerdict(bpm, [...pool, st('Next channel', 35, 109.5, 1000, 15005)], p).kind, 'clear');
+  // Ground wave: a listener 5 km from WWV hears it whatever the ionosphere does; 70 km away is the skip zone at night.
+  const night = {...p, time: '08:00', lat: 40.63, lon: -105.08};
+  assert.ok(estimateStation(wwv, night).groundWave);
+  assert.equal(coChannelVerdict(wwv, pool, night).kind, 'clear');
+  assert.equal(coChannelVerdict(wwv, pool, {...night, lat: 40.01, lon: -105.27}).kind, 'none');
+  // Unknown power: 100 kW for broadcasters, 10 kW for time and utility stations.
+  assert.equal(estimateStation({...bpm, power_kw: null}, p).powerKw, 10);
+  assert.equal(estimateStation({...bpm, power_kw: null, signal_type: 'am'}, p).powerKw, 100);
+  const now = Date.parse('2026-11-29T00:00:00Z');
+  assert.equal(listingConfidence({source_count: 2, last_seen: '2026-11-28T00:00:00Z'}, now).kind, 'confirmed');
+  assert.equal(listingConfidence({source_count: 1, last_seen: '2026-11-28T00:00:00Z'}, now).kind, 'single');
+  assert.equal(listingConfidence({source_count: 3, last_seen: '2026-10-01T00:00:00Z'}, now).kind, 'stale');
 });

@@ -51,7 +51,7 @@ export function renderOnAir() {
       + `<div class="radioMeta">${esc(st.language || '—')}${st.target ? ' → ' + esc(st.target) : ''} · ${esc(st.site || 'site not listed')}</div>`
       + `<div class="radioMeta">${Math.round(est.dist).toLocaleString()} km · path ${est.brg.toFixed(0)}° · ${esc(beam)}</div>`
       + `<div class="radioNote">Est. SNR ${est.snr.toFixed(0)} dB · ${Math.round(est.pOpen * 100)}% chance below MUF · D-layer loss ${est.absDb.toFixed(0)} dB<br>`
-      + `${esc(st.start_utc)}–${esc(st.end_utc)} UTC · ${esc(when)} · ${est.powerAssumed ? 'power unknown (100 kW assumed)' : esc(st.power_kw) + ' kW'}</div>`
+      + `${esc(st.start_utc)}–${esc(st.end_utc)} UTC · ${esc(when)} · ${est.powerAssumed ? `power unknown (${est.powerKw} kW assumed)` : esc(st.power_kw) + ' kW'}</div>`
       + `<div class="row" style="margin-top:8px"><button class="btn secondary small" type="button" data-act="fav" data-i="${i}">${isFav(st) ? '★ Favourite' : '☆ Favourite'}</button>`
       + `<button class="btn secondary small" type="button" data-act="log" data-i="${i}">Log reception</button></div></article>`;
   }).join('');

@@ -31,17 +31,31 @@ The light sector on the map is a visualization based on a user-adjustable assume
 
 The map uses OpenStreetMap tiles and requires an internet connection. Map tiles are attributed to OpenStreetMap contributors. Shortwave.am and Shortwave.live provide full schedule feeds to the local SQLite cache. Short-Wave.Info has no public full-database export in the inspected interface, so its results are fetched per search, cached locally, and subject to its rate limits. Receiver coordinates are used locally for bearing and distance calculations; they are not sent to any schedule source.
 
-## AM, FM, and SW scope
+## Which station will I hear?
 
-Shortwave remains international and has the first tab to itself. The **FM / MW** tab (also reachable at `/#fm`) holds the MW/FM discovery panel, with its own location row that stays in sync with the Shortwave tab. It imports Indian listings from the All India Radio and FM-broadcasting pages, plus Bangladesh Betar MW/FM transmitter listings. Its area selector progresses from the receiver's city to nearby cities, state, country, and all sourced countries. Set a distance cap in kilometres (0 means unlimited); distances are calculated from receiver coordinates to station-city coordinates when available. Results are ordered by distance within each scope. Distance categories are geographic hints, not propagation forecasts. Each entry links to its station article when available and the source frequency list. Wikipedia pages can be stale, so rows are unverified discovery leads, not confirmed on-air schedules. The antenna selector offers MW ferrite/loop/long-wire choices and FM whip/dipole/Yagi choices. Each card shows a tip for the chosen antenna (element lengths for FM, behaviour for MW). For FM the choice also stretches the "local / regional / DX" distance bands by an assumed gain relative to a whip (dipole +2 dB, aimed Yagi +8 dB); it never changes which stations are listed, and MW bands are not scaled because MW reception is noise-limited. Stations in your own city show "in your city" rather than a distance, because distances use the city centre. Rows whose frequency is off the MW 9 kHz grid or outside the FM band carry a warning. Geography and mode availability are configured in `dx_modes.json` and exposed at `http://127.0.0.1:9080/api/config`.
+Schedule sources often list several stations on one frequency. The app sorts them out in two steps.
 
-The FM article itself marks its station section as needing an update, so that catalogue preserves source labels and treats its entries as unverified. For Kolkata's AIR FM rows, the app uses Prasar Bharati's existing-stations/transmitters list and Vividh Bharati centres listing as the authoritative override: FM Gold 100.1 MHz, Vividh Bharati 101.8 MHz, and FM Rainbow 107.0 MHz, each listed at 20 kW. Conflicting Wikipedia-derived AIR rows at 100.2 and 100.3 MHz are omitted from Kolkata's AIR FM results. The selected official source is shown on each of the three cards. Clicking **Refresh radio data** downloads the configured Wikipedia catalogues and reapplies this explicitly sourced Kolkata correction. The verified expansion of `AIR Akashvani Ext.Sce` in SW station cards is **All India Radio (Akashvani) External Services**, with the original schedule label retained for traceability. West Bengal MW is overridden the same way: the 31 May 2024 list shows exactly four MW transmitters there (594 kHz Chinsurah, 657 kHz Kolkata A, 711 kHz Siliguri, 1008 kHz Kolkata B), and the [VU2JOS Akashvani MW table](https://www.qsl.net/vu2jos/mw/freq.htm) agrees and marks Chinsurah 1134 kHz "Off Air. 594 kHz is used". Wikipedia-derived West Bengal MW rows at 1134, 1142, 1323 and 1440 kHz are therefore dropped on refresh. Chinsurah uses fallback coordinates because the Wikipedia lookup does not resolve it. Sources: [Prasar Bharati transmitter list (dated 31 May 2024)](https://prasarbharati.gov.in/wp-content/uploads/2025/03/19-LIST-OF-EXISTING-STATIONS-AND-TRANSMITTERS-310524.pdf), [Prasar Bharati Vividh Bharati centres](https://prasarbharati.gov.in/en/vividh-bharati/).
+**1. Merge listings of the same broadcast.** Rows from Shortwave.am, Shortwave.live and Short-Wave.Info are merged when they share the frequency, transmitter site and time window, even when the sources spell things differently: "WWV" / "WWV Colorado (m.ann.)", "China Radio Int." / "China Radio International", "Hausa" / "Haussa", "Pucheng" / "Pucheng (Shaanxi)", "00:00–00:00 1234567" / "00:00–24:00 Everyday". Different sources whose time windows overlap but differ are also merged, because one transmitter cannot carry two programmes on one frequency at once; the card shows the most recently fetched window and notes the other. Entries from one source in different time slots stay separate (Voice of Korea, for example, uses one frequency for several hours in different languages). Rows without coordinates take them from the same named site elsewhere in the database, marked "from site name".
 
-The references supplied for this design: [All India Radio](https://en.wikipedia.org/wiki/All_India_Radio) and [FM broadcasting in India](https://en.wikipedia.org/wiki/FM_broadcasting_in_India). For international SW, Broadcast.be describes broadcast engineering and propagation consultancy services, not a public station-frequency schedule feed.
+**2. Rank what is on air for your location.** For the selected date and time, every station within 1 kHz is estimated along its own great-circle path (hop midpoints for the ionosphere, the listener's noise, the transmitter's power and beam). AM has no capture effect, so:
+
+| Tag | Meaning |
+|---|---|
+| Likely heard · channel clear | Audible and nothing else audible on the channel |
+| Likely heard · over X | Audible and at least 10 dB ahead of every rival |
+| Mixed with X | A rival is within 10 dB: expect both, fading in and out |
+| Under X | A rival is 10 dB or more stronger and usually masks it |
+| Not expected here | Path probably closed (above the MUF, or in the skip zone) or too weak |
+
+Listings within 50 km of each other on the same frequency are treated as one transmitter and never as rivals. A listener within ground-wave range of a transmitter hears it regardless of the ionosphere. Unlisted power is assumed to be 100 kW for broadcasters and 10 kW for time, utility and data stations. Each frequency gets a header line summarising what is on air and who is likely heard.
+
+Every card also shows a **signal type** guessed from the station name, language and day field (AM broadcast, time signal, voice SSB, Morse, data, DRM, jammer; no source states the mode) and a **listing confidence** (number of sources, single source, stale after 21 days unseen, or irregular). All three are filters.
+
+Day fields are parsed in every form the sources use: digit lists with gaps (`1.....7`), weekday lists and ranges, "Broadcast only on 3 Nov", "First Saturday of the month". Irregular and "alternative frequency" entries are never assumed to be on air. Short-Wave.Info search results are cached and removed after 30 days without being seen again.
 
 ## Best stations on air, favourites and log
 
-- **Best stations on air** ranks the transmissions with known coordinates that are on air at the selected UTC time. Each station is scored with its own distance, frequency, power (100 kW assumed when unlisted) and beam bearing: on-axis curtain arrays get about 16 dBi, non-directional about 3 dBi, rolling off outside the assumed beam width. The result is an estimate of signal-to-noise and band opening, not a reception guarantee. The list re-ranks when the listening conditions change.
+- **Best stations on air** ranks the transmissions with known coordinates that are on air at the selected UTC time. Each station is scored along its own path with its own distance, frequency, power (100 kW assumed for unlisted broadcasters, 10 kW for time and utility stations) and beam bearing: on-axis curtain arrays get about 16 dBi, non-directional about 3 dBi, rolling off outside the assumed beam width. The result is an estimate of signal-to-noise and band opening, not a reception guarantee. The list re-ranks when the listening conditions change.
 - **Favourites and reception log** store stations and your SIO/SINPO reports in this browser only (localStorage). The log exports to CSV; cells that start with `=`, `+`, `-` or `@` are neutralised so spreadsheets do not run them.
 - Every titled card is collapsible (click its heading); open/closed state is remembered per card in this browser. The listening-conditions panel and the propagation snapshot stay fixed.
 - Listening conditions (location, antenna, noise, path, time zone, beam width) are remembered between sessions. Date, time, SFI and K-index are not.
@@ -53,13 +67,12 @@ The references supplied for this design: [All India Radio](https://en.wikipedia.
 |---|---|
 | `server.py` | Local HTTP helper: static files, JSON API, refresh jobs, Host/Origin checks on POST |
 | `schedule_db.py` | SQLite schedule cache, source fetchers, on-air logic |
-| `india_radio.py` | MW/FM catalogue import |
 | `index.html`, `static/app.css` | Page and styles |
 | `static/js/model.js` | Pure propagation, noise and antenna model (no DOM) |
-| `static/js/stationmodel.js` | Pure per-station estimate and time-left helper |
+| `static/js/stationmodel.js` | Pure per-station estimate, co-channel verdict, signal-type and confidence labels |
 | `static/js/data.js`, `geo.js`, `util.js`, `storage.js` | Band/antenna tables, great-circle maths, helpers, localStorage |
-| `static/js/onair.js`, `logbook.js`, `tabs.js` | On-air dashboard, favourites and log, Shortwave / FM-MW tabs |
-| `static/js/main.js` | Remaining page logic (weather, map, schedule search, MW/FM) |
+| `static/js/onair.js`, `logbook.js`, `collapse.js` | On-air dashboard, favourites and log, collapsible cards |
+| `static/js/main.js` | Remaining page logic (weather, map, schedule search, filters, paging) |
 | `tests/` | Backend (`unittest`) and model (`node:test`) tests |
 
 ## Tests

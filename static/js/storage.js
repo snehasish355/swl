@@ -18,7 +18,7 @@ export function lsSet(key, value) {
 
 // Listening conditions worth remembering. Date, time, SFI and K-index are deliberately excluded.
 const SETTING_IDS = ['loc', 'lat', 'lon', 'tz', 'noise', 'pathKm', 'antennaType', 'wireLength', 'feed',
-  'counterpoise', 'loopMinKhz', 'loopMaxKhz', 'beamWidth', 'sectorRange'];
+  'counterpoise', 'loopMinKhz', 'loopMaxKhz', 'beamWidth', 'sectorRange', 'sortOrder', 'pageSize', 'filterType', 'filterConfidence'];
 
 export function saveSettings() {
   const out = {};
@@ -26,8 +26,20 @@ export function saveSettings() {
   lsSet('swl.settings', out);
 }
 
+// The default antenna changed from the long wire to the K-480WLA. Browsers that saved the old
+// default move to the new one once; choosing the long wire again afterwards is remembered.
+function migrateAntennaDefault(saved) {
+  if (lsGet('swl.antennaDefault', '') === 'k480wla') return;
+  if (saved.antennaType === 'wire') {
+    delete saved.antennaType;
+    lsSet('swl.settings', saved);
+  }
+  lsSet('swl.antennaDefault', 'k480wla');
+}
+
 export function restoreSettings() {
   const saved = lsGet('swl.settings', {});
+  migrateAntennaDefault(saved);
   SETTING_IDS.forEach(id => {
     const e = $(id);
     if (!e || saved[id] == null) return;

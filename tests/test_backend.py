@@ -4,7 +4,6 @@ Run from the project root:  python -m unittest discover -s tests -v
 """
 import datetime as dt
 import http.client
-import json
 import sys
 import tempfile
 import threading
@@ -14,7 +13,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import schedule_db  # noqa: E402
-import india_radio  # noqa: E402
 import server  # noqa: E402
 
 
@@ -60,6 +58,32 @@ class ScheduleMaths(unittest.TestCase):
         self.assertTrue(schedule_db.schedule_on_air("22:00", "01:00", "Friday", utc(2026, 11, 14, 0, 30)))
 
 
+    def test_dotted_digit_days(self):
+        on = schedule_db.schedule_on_air
+        sunday, monday, wednesday = utc(2026, 11, 29, 12, 0), utc(2026, 11, 30, 12, 0), utc(2026, 12, 2, 12, 0)
+        self.assertTrue(on("00:00", "24:00", "1.....7", sunday))
+        self.assertTrue(on("00:00", "24:00", "1.....7", monday))
+        self.assertFalse(on("00:00", "24:00", "1.....7", wednesday))
+        self.assertFalse(on("00:00", "24:00", "..34567", monday))
+
+    def test_day_ranges_dates_and_irregular(self):
+        on, rule = schedule_db.schedule_on_air, schedule_db.day_rule
+        self.assertEqual(rule("Thursday to Sunday"), ("weekdays", {3, 4, 5, 6}))
+        self.assertEqual(rule("Wednesday to Monday (Wednesday, Thursday, Friday, Saturday, Sunday, Monday)")[1], {2, 3, 4, 5, 6, 0})
+        self.assertTrue(on("10:00", "11:00", "Broadcast only on 29 Nov", utc(2026, 11, 29, 10, 30)))
+        self.assertFalse(on("10:00", "11:00", "Broadcast only on 22 Nov", utc(2026, 11, 29, 10, 30)))
+        self.assertTrue(on("10:00", "11:00", "First Saturday of the month", utc(2026, 11, 7, 10, 30)))
+        self.assertFalse(on("10:00", "11:00", "First Saturday of the month", utc(2026, 11, 14, 10, 30)))
+        self.assertTrue(on("10:00", "11:00", "Last Sunday of the month", utc(2026, 11, 29, 10, 30)))
+        self.assertFalse(on("00:00", "24:00", "Irregular", utc(2026, 11, 29, 10, 30)))
+        self.assertEqual(rule("Upper Side Band"), ("every", None))
+
+    def test_24_00_end(self):
+        on = schedule_db.schedule_on_air
+        self.assertTrue(on("22:00", "24:00", "", utc(2026, 11, 29, 23, 30)))
+        self.assertFalse(on("22:00", "24:00", "", utc(2026, 11, 29, 0, 30)))
+
+
 class Database(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -103,89 +127,129 @@ class Database(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule_db.query_schedule({"freq": "9590", "station": "x"})
 
-
-class RadioDisplay(unittest.TestCase):
-    """FM/MW frequency strings and channel-grid sanity flags."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        cls.original = schedule_db.DB_PATH
-        schedule_db.DB_PATH = Path(cls.tmp.name) / "radio.sqlite3"
-        schedule_db.init_db()
-        rows = [("FM", 100000.0), ("FM", 100100.0), ("FM", 93500.0), ("FM", 104050.0), ("FM", 120000.0),
-                ("MW", 1134.0), ("MW", 1142.0), ("MW", 531.0), ("MW", 1700.0)]
-        with schedule_db.connect() as db:
-            db.execute("""CREATE TABLE india_radio (mode TEXT NOT NULL, record_key TEXT NOT NULL, station TEXT NOT NULL,
-                city TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'India', frequency_khz REAL NOT NULL,
-                station_url TEXT NOT NULL DEFAULT '', page_url TEXT NOT NULL DEFAULT '', details TEXT NOT NULL DEFAULT '',
-                data_quality TEXT NOT NULL DEFAULT '', lat REAL, lon REAL, updated_at TEXT NOT NULL DEFAULT '',
-                PRIMARY KEY(mode, record_key))""")
-            db.executemany("INSERT INTO india_radio(mode,record_key,station,frequency_khz) VALUES(?,?,?,?)",
-                           [(m, f"{m}{f}", f"S{f:g}", f) for m, f in rows])
-
-    @classmethod
-    def tearDownClass(cls):
-        schedule_db.DB_PATH = cls.original
-        cls.tmp.cleanup()
-
-    def by_freq(self, mode):
-        return {r["frequency_khz"]: r for r in india_radio.search(mode, "")}
-
-    def test_fm_shows_a_dial_style_decimal(self):
-        fm = self.by_freq("FM")
-        self.assertEqual(fm[100000.0]["frequency_display"], "100.0 MHz")
-        self.assertEqual(fm[100100.0]["frequency_display"], "100.1 MHz")
-        self.assertEqual(fm[104050.0]["frequency_display"], "104.05 MHz")
-
-    def test_fm_flags_out_of_band(self):
-        fm = self.by_freq("FM")
-        self.assertEqual(fm[93500.0]["frequency_check"], "")
-        self.assertNotEqual(fm[120000.0]["frequency_check"], "")
-
-    def test_mw_grid_flags_off_channel_frequencies(self):
-        mw = self.by_freq("MW")
-        self.assertEqual(mw[1134.0]["frequency_check"], "")  # 531 + 67 * 9
-        self.assertEqual(mw[531.0]["frequency_check"], "")
-        self.assertIn("9 kHz", mw[1142.0]["frequency_check"])
-        self.assertNotEqual(mw[1700.0]["frequency_check"], "")  # above the MW band
-
-
-class OfficialOverrides(unittest.TestCase):
-    """Prasar Bharati-listed rows replace stale Wikipedia-derived ones."""
-
     @staticmethod
-    def wiki_row(mode, station, city, freq, state="West Bengal"):
-        return {"mode": mode, "station": station, "city": city, "state": state, "frequency_khz": freq,
-                "data_quality": "Wikipedia seed · verify on air", "page_url": "x", "station_url": "x", "details": ""}
+    def _row(source, station, site, **extra):
+        row = {"source": source, "frequency_khz": 15000.0, "station": station, "site": site, "language": "Time Signal Station",
+               "target": "", "start_utc": "00:00", "end_utc": "24:00", "days": "", "lat": None, "lon": None,
+               "updated_at": "2026-11-29T04:50:00+00:00"}
+        row.update(extra)
+        return row
 
-    def test_west_bengal_mw_is_exactly_the_four_official_transmitters(self):
-        stale = [self.wiki_row("MW", "Akashvani Chinsurah", "Chinsurah", 1134.0),
-                 self.wiki_row("MW", "Akashvani External Services", "Kolkata", 1142.0),
-                 self.wiki_row("MW", "Akashvani Kolkata C", "Kolkata", 1323.0),
-                 self.wiki_row("MW", "Akashvani Kurseong", "Kurseong", 1440.0),
-                 self.wiki_row("MW", "Akashvani Gitanjali", "Kolkata", 657.0)]
-        out = india_radio.apply_official_overrides(stale)
-        got = sorted((r["city"], r["frequency_khz"]) for r in out if r["mode"] == "MW" and r["state"] == "West Bengal")
-        self.assertEqual(got, [("Chinsurah", 594.0), ("Kolkata", 657.0), ("Kolkata", 1008.0), ("Siliguri", 711.0)])
-        self.assertTrue(all(r["data_quality"].startswith("Prasar Bharati") for r in out if r["mode"] == "MW"))
+    def test_same_transmitter_merges_across_name_time_and_site_spellings(self):
+        r = self._row
+        rows = [
+            r("short-wave.info", "WWV", "Colorado Denver", language="Time Signal", end_utc="00:00", days="1234567",
+              lat=40.679, lon=-105.04, power_kw=10.0, updated_at="2026-11-06T06:07:41+00:00"),
+            r("shortwave.am", "WWV Colorado (m.ann.)", "Fort Collins, CO", lat=40.667, lon=-105.033),
+            r("shortwave.live", "WWV Colorado (m.ann.)", "\U0001F1FA\U0001F1F8 Fort Collins, CO", days="Everyday"),
+            r("short-wave.info", "WWVH", "Hawaii Kokole Point", language="Time Signal", end_utc="00:00", lat=21.988, lon=-159.764),
+            r("shortwave.am", "WWVH Hawaii (f.ann.)", "WWVH", lat=21.983, lon=-159.75),
+            r("shortwave.am", "BPM Xian", "Pucheng", target="China", start_utc="01:00", end_utc="09:00", lat=35.0, lon=109.5),
+            r("shortwave.live", "BPM Xian", "Pucheng (Shaanxi)", target="China (People's Republic)",
+              start_utc="01:00", end_utc="09:00", days="Everyday"),
+        ]
+        out = {g["station"]: g for g in schedule_db.combine_records(rows)}
+        self.assertEqual(sorted(out), ["BPM Xian", "WWV Colorado (m.ann.)", "WWVH Hawaii (f.ann.)"])
+        self.assertEqual(out["WWV Colorado (m.ann.)"]["source_count"], 3)
+        self.assertEqual(out["WWV Colorado (m.ann.)"]["last_seen"], "2026-11-29T04:50:00+00:00")
+        self.assertEqual(out["WWV Colorado (m.ann.)"]["power_kw"], 10.0)
+        self.assertEqual(out["BPM Xian"]["source_count"], 2)
+        self.assertTrue(all(g["signal_type"] == "time" for g in out.values()))
 
-    def test_other_states_and_modes_are_untouched(self):
-        rows = [self.wiki_row("MW", "Akashvani Patna", "Patna", 900.0, state="Bihar"),
-                self.wiki_row("FM", "Some FM", "Kolkata", 93500.0)]
-        out = india_radio.apply_official_overrides(rows)
-        self.assertIn(("Patna", 900.0), [(r["city"], r["frequency_khz"]) for r in out])
-        self.assertIn(("Kolkata", 93500.0), [(r["city"], r["frequency_khz"]) for r in out if r["mode"] == "FM"])
+    def test_different_windows_or_sites_stay_separate(self):
+        r = self._row
+        rows = [r("shortwave.am", "BPM Xian", "Pucheng", start_utc="01:00", end_utc="09:00", lat=35.0, lon=109.5),
+                r("shortwave.live", "BPM Xian", "Pucheng", start_utc="09:00", end_utc="10:00"),
+                r("shortwave.am", "Radio X", "Site A", lat=10.0, lon=10.0, language="English"),
+                r("shortwave.am", "Radio X", "Site B", lat=20.0, lon=20.0, language="English"),  # one source, two sites
+                r("shortwave.am", "Radio Y", "Site", language="English", days="Saturday"),
+                r("shortwave.live", "Radio Y", "Site", language="English", days="Sunday")]
+        self.assertEqual(len(schedule_db.combine_records(rows)), 6)
 
-    def test_kolkata_fm_official_rows_present_and_cite_2024_list(self):
-        fm = [r for r in india_radio.apply_official_overrides([]) if r["mode"] == "FM"]
-        self.assertEqual(sorted(r["frequency_khz"] for r in fm), [100100.0, 101800.0, 107000.0])
-        self.assertTrue(any("310524" in r["page_url"] for r in fm))
+    def test_abbreviations_language_spellings_and_conflicting_windows_merge(self):
+        r = self._row
+        rows = [
+            r("short-wave.info", "China Radio International", "Kashi-saibagh", language="Chinese", start_utc="04:00",
+              end_utc="06:00", days="1234567", lat=39.36, lon=75.76, updated_at="2026-11-06T06:00:00+00:00"),
+            r("shortwave.am", "China Radio Int.", "Kashi (Kashgar)", language="Chinese", start_utc="05:00", end_utc="06:00"),
+            r("shortwave.live", "China Radio Int.", "Kashi (Kashgar) (Xinjiang)", language="Mandarin Chinese",
+              start_utc="05:00", end_utc="06:00", days="Everyday"),
+            r("shortwave.am", "IRIB Voice of I.R.Iran", "Sirjan", language="Haussa", start_utc="05:50", end_utc="06:50",
+              lat=29.45, lon=55.68),
+            r("shortwave.live", "IRIB Voice of I.R.Iran", "Sirjan", language="Hausa", start_utc="05:50", end_utc="06:50",
+              days="Everyday"),
+        ]
+        out = schedule_db.combine_records(rows, utc(2026, 11, 29, 5, 30))
+        self.assertEqual(len(out), 2)
+        cri = next(g for g in out if g["station"].startswith("China"))
+        self.assertEqual((cri["start_utc"], cri["end_utc"], cri["source_count"]), ("05:00", "06:00", 3))
+        self.assertEqual(cri["other_windows"], ["Short-Wave.Info: 04:00–06:00"])
+        self.assertTrue(cri["on_air"])
 
-    def test_chinsurah_has_fallback_coordinates_near_kolkata(self):
-        lat, lon = india_radio.FALLBACK_CITY_COORDS["chinsurah"]
-        km = ((lat - 22.57) ** 2 + ((lon - 88.36) * 0.92) ** 2) ** 0.5 * 111
-        self.assertTrue(20 < km < 50)  # inside the 50 km "my city" scope, not at Kolkata's centre
+    def test_sources_naming_different_sites_merge_and_the_majority_site_wins(self):
+        r = self._row
+        rows = [r("short-wave.info", "BBC", "Al-Dhabbiya", language="Burmese", start_utc="13:30", end_utc="14:00",
+                  days="1234567", lat=24.17, lon=54.25),
+                r("shortwave.am", "BBC", "A'Seela", language="Burmese", start_utc="13:30", end_utc="14:00", lat=21.92, lon=59.62),
+                r("shortwave.live", "BBC", "A'Seela", language="Burmese", start_utc="13:30", end_utc="14:00", days="Everyday")]
+        out = schedule_db.combine_records(rows)
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0]["site"], out[0]["lat"]), ("A'Seela", 21.92))
+        self.assertEqual(out[0]["other_sites"], ["short-wave.info: Al-Dhabbiya"])
+
+    def test_multi_site_networks_listed_by_each_source_stay_apart(self):
+        r = self._row
+        rows = [r(src, "CNR1 Jammer", site, language="Chinese", start_utc="02:00", end_utc="10:00", **coords)
+                for src in ("shortwave.am", "shortwave.live")
+                for site, coords in (("Beijing", {"lat": 39.9, "lon": 116.4} if src == "shortwave.am" else {}),
+                                     ("Urumqi", {"lat": 43.8, "lon": 87.6} if src == "shortwave.am" else {}))]
+        out = schedule_db.combine_records(rows)
+        self.assertEqual(sorted((g["site"], g["source_count"]) for g in out), [("Beijing", 2), ("Urumqi", 2)])
+
+    def test_older_cached_slot_is_superseded_by_a_newer_search(self):
+        r = self._row
+        rows = [r("short-wave.info", "China Radio International", "Kashi-saibagh", language="Chinese", start_utc="04:00",
+                  end_utc="06:00", lat=39.364, lon=75.716, updated_at="2026-11-06T06:07:41+00:00"),
+                r("short-wave.info", "China Radio International", "Kashi-saibagh", language="Chinese", start_utc="04:58",
+                  end_utc="06:00", lat=39.364, lon=75.716, updated_at="2026-11-29T05:28:22+00:00")]
+        out = schedule_db.combine_records(rows)
+        self.assertEqual([(g["start_utc"], g["end_utc"]) for g in out], [("04:58", "06:00")])
+
+    def test_same_source_entries_in_different_slots_stay_separate(self):
+        r = self._row
+        rows = [r("shortwave.live", "Trans World Radio", "Manzini", language="Afar", start_utc="14:40", end_utc="14:57"),
+                r("shortwave.live", "Trans World Radio", "Manzini", language="Afar", start_utc="14:45", end_utc="15:30")]
+        self.assertEqual(len(schedule_db.combine_records(rows)), 2)
+
+    def test_on_air_is_worked_out_for_the_requested_time(self):
+        r = self._row
+        rows = [r("shortwave.am", "Alpha", "Somewhere", start_utc="04:00", end_utc="05:00", on_air=1)]
+        self.assertFalse(schedule_db.combine_records([dict(x) for x in rows], utc(2026, 11, 29, 5, 13))[0]["on_air"])
+        self.assertTrue(schedule_db.combine_records([dict(x) for x in rows], utc(2026, 11, 29, 4, 13))[0]["on_air"])
+
+    def test_missing_coordinates_come_from_the_same_named_site(self):
+        rows = [{"site": "🇮🇷 Sirjan (Kerman)", "lat": None, "lon": None},
+                {"site": "Nowhere Special", "lat": None, "lon": None}]
+        schedule_db._gazetteer_cache["stamp"] = None
+        with schedule_db.connect() as db:
+            db.execute("INSERT OR REPLACE INTO schedules(source,source_key,frequency_khz,station,site,lat,lon,updated_at) "
+                       "VALUES('shortwave.am','gz',9999,'X','Sirjan',29.45,55.68,'2026-11-29')")
+        filled = schedule_db._fill_coordinates(rows)
+        self.assertEqual((filled[0]["lat"], filled[0]["lon"], filled[0]["coords_estimated"]), (29.45, 55.68, True))
+        self.assertIsNone(filled[1]["lat"])
+        with schedule_db.connect() as db:
+            db.execute("DELETE FROM schedules WHERE source_key='gz'")
+        schedule_db._gazetteer_cache["stamp"] = None
+
+    def test_signal_type_guesses(self):
+        st = schedule_db.signal_type
+        self.assertEqual(st({"station": "US Air Force Messages", "language": "English"}), "ssb")
+        self.assertEqual(st({"station": "Reykjavik HFDL (ID3)", "language": "HFDL Squitter (Aircraft comms station)"}), "data")
+        self.assertEqual(st({"station": "4XZ Israeli Navy Haifa", "language": "Morse Station"}), "cw")
+        self.assertEqual(st({"station": "CNR1 DIGITAL", "language": "Chinese"}), "drm")
+        self.assertEqual(st({"station": "CNR1 Jammer/Firedrake", "language": "Chinese"}), "jammer")
+        self.assertEqual(st({"station": "BBC World Service", "language": "English"}), "am")
+        self.assertEqual(st({"station": "Utility", "language": "English", "days": "Upper Side Band"}), "ssb")
 
 
 class Parser(unittest.TestCase):
@@ -251,10 +315,6 @@ class HttpServer(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/onair?at=garbage")[0], 400)
         self.assertEqual(self.call("GET", "/api/onair?at=2001-01-01T00:00:00Z")[0], 400)
 
-    def test_config_is_json(self):
-        status, body = self.call("GET", "/api/config")
-        self.assertEqual(status, 200)
-        self.assertIn("modes", json.loads(body))
 
 
 if __name__ == "__main__":

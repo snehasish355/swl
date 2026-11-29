@@ -26,7 +26,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import schedule_db
-import india_radio
 
 HOST = os.environ.get("SWL_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SWL_PORT", "9080"))
@@ -115,16 +114,21 @@ def fetch_weather(lat: float, lon: float) -> dict:
 
 
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8"}
-_modes_cache: dict = {"mtime": None, "data": None}
+MAX_TIME_OFFSET_DAYS = 31
 
 
-def load_modes() -> dict:
-    """Read dx_modes.json, re-parsing only when the file changes."""
-    path = ROOT / "dx_modes.json"
-    mtime = path.stat().st_mtime
-    if _modes_cache["mtime"] != mtime:
-        _modes_cache.update(data=json.loads(path.read_text(encoding="utf-8")), mtime=mtime)
-    return _modes_cache["data"]
+def parse_at(raw: str) -> dt.datetime | None:
+    """An optional ISO time from the page (the listener's selected date and time), as UTC."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    at = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    at = at.astimezone(dt.timezone.utc)
+    if abs((at - schedule_db.utc_now()).total_seconds()) > MAX_TIME_OFFSET_DAYS * 86400:
+        raise ValueError(f"Time must be within {MAX_TIME_OFFSET_DAYS} days of now.")
+    return at
 
 
 SWPC_BASE = "https://services.swpc.noaa.gov/"
@@ -361,10 +365,11 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/schedule":
             params = {k: values[0] for k, values in urllib.parse.parse_qs(parsed.query).items() if values}
             try:
+                at = parse_at(params.get("at", ""))
                 # Short-Wave.Info has no public full-database export. Refresh only
                 # the requested search, with a persistent throttle, and keep its
                 # rows beside the complete local feeds from Shortwave.am/.live.
-                valid = schedule_db.query_schedule(params)
+                schedule_db.scope_clause(params)  # validates the search before any network request
                 key, value = next((k, v) for k, v in params.items() if k in schedule_db.QUERY_KEYS)
                 query_key = f"{key}:{value.lower()}:{params.get('porm','')}"
                 if schedule_db.should_refresh_info(query_key):
@@ -374,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
                         schedule_db.finish_info_query(query_key)
                     except Exception as exc:
                         schedule_db.finish_info_query(query_key, str(exc))
-                stations = schedule_db.query_schedule(params)
+                stations = schedule_db.query_schedule(params, at)
                 state = schedule_db.status()
                 source_counts = ", ".join(f"{name}: {state['sources'][name]['row_count']}" for name in ("shortwave.am", "shortwave.live", "short-wave.info") if state["sources"][name]["row_count"])
                 source_query = {key: value}
@@ -405,15 +410,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/onair":
             params = urllib.parse.parse_qs(parsed.query)
             try:
-                raw_at = (params.get("at", [""])[0] or "").strip()
-                at = None
-                if raw_at:
-                    at = dt.datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
-                    if at.tzinfo is None:
-                        at = at.replace(tzinfo=dt.timezone.utc)
-                    at = at.astimezone(dt.timezone.utc)
-                    if abs((at - schedule_db.utc_now()).total_seconds()) > 8 * 86400:
-                        raise ValueError("Time must be within 8 days of now.")
+                at = parse_at(params.get("at", [""])[0])
                 stations = schedule_db.query_on_air(at)
                 self.send_json(200, {"count": len(stations), "stations": stations,
                                      "at": (at or schedule_db.utc_now()).isoformat(timespec="minutes")})
@@ -429,31 +426,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/status":
             state = schedule_db.status()
             state["refresh_running"] = refresh_running
-            state["radio_catalogue"] = india_radio.status()
             self.send_json(200, state)
-            return
-        if parsed.path == "/api/config":
-            try:
-                self.send_json(200, load_modes())
-            except (OSError, json.JSONDecodeError):
-                self.send_json(500, {"error": "dx_modes.json is missing or invalid"})
-            return
-        if parsed.path == "/api/radio":
-            params = urllib.parse.parse_qs(parsed.query)
-            mode = (params.get("mode", [""])[0] or "FM").upper()
-            query = params.get("q", [""])[0]
-            try:
-                mode_config = load_modes()
-                if not mode_config.get("modes", {}).get(mode.lower(), {}).get("enabled", False):
-                    self.send_json(403, {"error": f"{mode} mode is disabled in dx_modes.json"})
-                    return
-                rows = india_radio.search(mode, query)
-                self.send_json(200, {"mode": mode, "count": len(rows), "stations": rows,
-                                     "catalogue": india_radio.status(), "verified": False})
-            except (OSError, json.JSONDecodeError) as exc:
-                self.send_json(500, {"error": "Could not read mode settings."})
-            except ValueError as exc:
-                self.send_json(400, {"error": str(exc)})
             return
         self.send_error(404)
 
@@ -476,11 +449,6 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/update":
             started = start_refresh()
             self.send_json(202, {"running": refresh_running, "started": started, "status": schedule_db.status()})
-            return
-        if parsed.path == "/api/radio/update":
-            started = start_refresh()
-            self.send_json(202, {"running": refresh_running, "started": started,
-                                 "catalogue": india_radio.status()})
             return
         if parsed.path == "/api/shutdown":
             if os.environ.get("SWL_DISABLE_SHUTDOWN"):
@@ -507,11 +475,6 @@ def refresh_worker() -> None:
         except Exception as exc:
             log.error("refresh: SW schedules FAILED: %s\n%s", exc, traceback.format_exc())
             schedule_db.record_failure("shortwave.am", str(exc))
-        try:
-            india_radio.refresh()
-        except Exception as exc:
-            log.error("refresh: radio catalogue FAILED: %s\n%s", exc, traceback.format_exc())
-            schedule_db.record_failure("wikipedia.india.radio", str(exc))
     finally:
         log.info("refresh: finished")
         with refresh_lock:
@@ -545,7 +508,7 @@ def main() -> None:
     server.daemon_threads = True
     print(f"SWL Band Finder is running at http://{HOST}:{PORT}/")
     print("Keep this window open while using the app. Press Ctrl+C to stop.")
-    if not schedule_db.full_sources_are_fresh() or india_radio.needs_refresh():
+    if not schedule_db.full_sources_are_fresh():
         start_refresh()
     if OPEN_BROWSER:
         threading.Timer(1.0, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}/")).start()
